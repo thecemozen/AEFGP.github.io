@@ -39,7 +39,7 @@ function toBlob(text, id) {
 }
 
 // ================================================================= durum ve profiller
-const APP_VERSION = '2.32';
+const APP_VERSION = '2.33';
 const DEVICE_KEYS = ['hostIp', 'hostPort', 'apiKey', 'startLineInfo'];
 const FAST_PRESET = 'Hızlı baskı (uyarlanabilir 0.10–0.28)';
 let state = null;
@@ -2537,8 +2537,10 @@ $('devScan').addEventListener('click', async () => {
   });
 });
 
-async function upload(start) {
-  if (!result) { toast('Önce dilimleyin.', true); return; }
+// file: { name, content } verilirse dilimlenen yerine bu hazır G-code gönderilir
+async function upload(start, file) {
+  const job = file || (result ? { name: result.name, content: result.gcode } : null);
+  if (!job) { toast('Önce dilimleyin.', true); return; }
   saveDeviceFields();
   const ip = state.printer.values.hostIp;
   if (!ip) { setTab('device'); toast('Yazıcının IP adresini girin.', true); return; }
@@ -2548,7 +2550,7 @@ async function upload(start) {
     await pollStatus();
     if (dev.state === 'printing' || dev.state === 'paused') { toast('Yazıcı şu an başka bir baskıda. Dosya yalnızca yüklenecek.', true); start = false; }
   }
-  if ((state.printer.values.timelapse || 'none') !== 'none' && dev.timelapseMacro === false)
+  if (!file && (state.printer.values.timelapse || 'none') !== 'none' && dev.timelapseMacro === false)
     toast('Uyarı: yazıcıda TIMELAPSE_TAKE_FRAME makrosu bulunamadı. moonraker-timelapse kurulu değilse kare alınmaz (Klipper komutu tanımaz). Eklentiyi kurun ya da timelapse ayarını kapatın.', true);
   const fields = { root: 'gcodes' };
   if (state.printer.values.uploadFolder) fields.path = state.printer.values.uploadFolder;
@@ -2556,7 +2558,7 @@ async function upload(start) {
   $('upBarWrap').hidden = false; $('upBar').style.width = '0%';
   try {
     const r = await http('POST', base + '/server/files/upload', {
-      timeout: 600000, upload: { name: result.name, content: result.gcode, fields },
+      timeout: 600000, upload: { name: job.name, content: job.content, fields },
       onProgress: (f) => { $('upBar').style.width = (f * 100).toFixed(0) + '%'; },
     });
     $('upBar').style.width = '100%';
@@ -2569,7 +2571,7 @@ async function upload(start) {
       // tarayıcı yanıtı okuyamıyor: isteği yine de gönder (yanıt alınamaz)
       const fd = new FormData();
       Object.entries(fields).forEach(([k, v]) => fd.append(k, v));
-      fd.append('file', new Blob([result.gcode], { type: 'text/plain' }), result.name);
+      fd.append('file', new Blob([job.content], { type: 'text/plain' }), job.name);
       try { await fetch(base + '/server/files/upload', { method: 'POST', body: fd, mode: 'no-cors' }); toast('Gönderildi (yanıt okunamadı). Fluidd\'den kontrol edin.'); }
       catch (e2) { toast('Gönderilemedi: yazıcıya ulaşılamıyor.', true); }
     } else toast('Gönderilemedi: ' + e.message, true);
@@ -2577,6 +2579,19 @@ async function upload(start) {
   setTimeout(() => { $('upBarWrap').hidden = true; }, 1500);
 }
 $('devUpload').addEventListener('click', () => upload(false));
+// Hazır G-code yükle (başka dilimleyicide hazırlanmış ya da önceden kaydedilmiş dosya)
+$('devUploadFile').addEventListener('click', () => { $('gcodeFile').value = ''; $('gcodeFile').click(); });
+$('gcodeFile').addEventListener('change', async () => {
+  const f = $('gcodeFile').files && $('gcodeFile').files[0];
+  if (!f) return;
+  if (!/\.(gcode|gco|g|bgcode)$/i.test(f.name) && !(await confirmDlg('G-code yükle', `"${f.name}" bir G-code dosyasına benzemiyor. Yine de gönderilsin mi?`, 'Gönder'))) return;
+  if (!state.printer.values.hostIp) { setTab('device'); toast('Önce yazıcının IP adresini girin ya da ağda arayın.', true); return; }
+  let content;
+  try { content = await f.text(); } catch (e) { toast('Dosya okunamadı: ' + e.message, true); return; }
+  const c = await choiceDlg('Hazır G-code gönder', `${escapeHtml(f.name)} · ${(f.size / 1048576).toFixed(1)} MB<br><span class="hint">${escapeHtml(state.printer.values.hostIp)}</span>`,
+    [['cancel', 'Vazgeç'], ['up', 'Yalnızca yükle'], ['start', 'Yükle ve başlat']]);
+  if (c === 'up' || c === 'start') upload(c === 'start', { name: f.name.replace(/[^\w.\-çğıöşüÇĞİÖŞÜ ]/g, '_'), content });
+});
 $('devUploadStart').addEventListener('click', () => upload(true));
 async function sendDialog() {
   if (!result) return;
