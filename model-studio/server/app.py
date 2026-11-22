@@ -100,7 +100,9 @@ def generate(
     height_mm: float = Form(100.0),
     seed: int = Form(1234),
 ):
-    views = {"front": front, "back": back, "left": left, "right": right}
+    # The app's "Sol" photo is taken from the viewer's left, so the face points to the RIGHT of the
+    # image. Hunyuan3D-2mv's "left" view has the face pointing LEFT, so the two side views swap.
+    views = {"front": front, "back": back, "left": right, "right": left}
     if args.swap_lr:
         views["left"], views["right"] = views["right"], views["left"]
     octree_resolution = int(min(max(octree_resolution, 128), 512))
