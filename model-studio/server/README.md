@@ -14,7 +14,19 @@ Yüz, göz, kıyafet kıvrımı gibi **ince detaylar** için bu klasördeki AI s
 
 ---
 
-## Seçenek A: Kendi bilgisayarınız (NVIDIA ekran kartı)
+## Windows için hızlı kurulum (önerilen)
+
+1. GitHub'da depo sayfasında **`ccr-0f1eb971-2739jr`** dalını seçin, sonra **Code → Download ZIP** ile indirin.
+   ZIP'i `C:\Users\<kullanıcı>\ModelStudyo` klasörüne çıkarın.
+2. `model-studio\server\KURULUM.bat` dosyasına çift tıklayın. Git, Python, PyTorch ve AI modelinin kodunu
+   kendisi kurar (15–30 dk). Git veya Python yeni kurulursa sizden dosyayı bir kez daha çalıştırmanızı ister.
+3. `model-studio\server\BASLAT.bat` dosyasına çift tıklayın. İlk açılışta AI modeli (~5 GB) indirilir.
+   Hazır olunca tarayıcıda `http://localhost:8000` açılır. Sayfa açılmazsa model inene kadar bekleyip yenileyin.
+4. **Görselden 3D → Kendi AI sunucum** seçin. Adres kutusunu boş bırakın, fotoğrafları ekleyip **3D Model Oluştur**'a basın.
+5. Telefondan kullanmak için: telefon ve PC aynı Wi-Fi'da olsun. BASLAT penceresinde yazan IPv4 adresiyle
+   `http://<IPv4>:8000` adresini telefonda açın. Windows Güvenlik Duvarı sorarsa "Erişime izin ver" deyin.
+
+## Seçenek A: Kendi bilgisayarınız, elle kurulum (NVIDIA ekran kartı)
 
 Gereken: NVIDIA ekran kartı (8 GB+ VRAM önerilir), Python 3.10, güncel NVIDIA sürücüsü, ~15 GB boş disk.
 
