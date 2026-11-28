@@ -2215,6 +2215,7 @@
         pos.x = x; pos.y = y; pos.z = z;
       }
       lastPath = pts;
+      ancAdd(pts, type);
       addTime(type, pathTime(seg, sp, Math.min(accel || S.accelDefault, S.machineMaxAccel)));
     }
     // Orca'nın varsayılan küçük alan akış eğrisi (çizgi boyu mm → akış çarpanı)
@@ -2288,6 +2289,7 @@
         pos.x = x; pos.y = y;
       }
       lastPath = pts;
+      ancAdd(pts, type);
       addTime(type, pathTime(seg, sp, Math.min(accel || S.accelDefault, S.machineMaxAccel)));
     }
     function emitLinesJoined(lines, speed, width, height, type, accel, flow, monotonic) {
@@ -2311,11 +2313,75 @@
       if (poly) polys.push(poly);
       polys.forEach(function (p) { extrudePath(p, speed, width, height, type, accel, flow); });
     }
+    // Destek dayanak denetimi: önceki birkaç katmanda basılan her şey (model + destek) 0.25 mm'lik ızgaraya işlenir.
+    // Destek çizgileri yalnızca altında baskı olan yerlerde basılır: dayanaksız uçlar kırpılır, hiç dayanağı olmayan
+    // çizgi atılır, alttaki çizgilerin üstünden geçmeyen zikzak bağlantısı yerine boş gidiş yapılır (havada çizgi yok).
+    var ANC_G = 0.25, ANC_K = 2 + Math.ceil(num(S.supportBottomZ, 0.2) / Math.max(0.05, Math.min(num(S.layerHeight, 0.2), num(S.adaptiveMinH, 0.2)))), ancMaps = {}, ancLi = -1, ancOn = false;
+    var ancNear = (function () {
+      var a = new Uint8Array(supports && supports.sup ? supports.sup.length : 0);
+      for (var i = 0; i < a.length; i++) if (supports.sup[i].length || supports.iface[i].length) for (var k = 1; k <= ANC_K && i - k >= 0; k++) a[i - k] = 1;
+      return a;
+    })();
+    function ancLayer(li2) {
+      if (li2 < ancLi) ancMaps = {};
+      ancLi = li2; ancOn = !!ancNear[li2];
+      for (var k in ancMaps) if (+k < li2 - ANC_K - 1) delete ancMaps[k];
+      if (ancOn) ancMaps[li2] = { all: new Set(), model: new Set() };
+    }
+    function ancAdd(pts, type) {
+      if (!ancOn) return;
+      var Ma = ancMaps[ancLi].all, Mm = type === T.SUPPORT || type === T.IFACE ? null : ancMaps[ancLi].model;
+      for (var i = 1; i < pts.length; i++) {
+        var x0 = pts[i - 1][0], y0 = pts[i - 1][1], x1 = pts[i][0], y1 = pts[i][1];
+        var n = Math.max(1, Math.ceil(Math.hypot(x1 - x0, y1 - y0) / ANC_G));
+        for (var k = 0; k <= n; k++) {
+          var cx = Math.round((x0 + (x1 - x0) * k / n) / ANC_G), cy = Math.round((y0 + (y1 - y0) * k / n) / ANC_G);
+          for (var a2 = -1; a2 <= 1; a2++) for (var b2 = -1; b2 <= 1; b2++) { var kk = (cx + a2) * 8192 + cy + b2; Ma.add(kk); if (Mm) Mm.add(kk); }
+        }
+      }
+    }
+    function ancHas(x, y) {
+      var key = Math.round(x / ANC_G) * 8192 + Math.round(y / ANC_G);
+      // hemen alttaki katmanda her şey; daha aşağıda (alt Z boşluğu) yalnızca model dayanak sayılır
+      var M1 = ancMaps[ancLi - 1]; if (M1 && M1.all.has(key)) return true;
+      for (var g = 2; g <= ANC_K; g++) { var M = ancMaps[ancLi - g]; if (M && M.model.has(key)) return true; }
+      return false;
+    }
+    // çizgiyi dayanağa göre kırp: dayanaksız aralık maxBridge'den uzunsa çizgi orada bölünür
+    function ancLines(lines, maxBridge) {
+      if (ancLi <= 0 || maxBridge > 1e8) return lines;
+      var res = [];
+      lines.forEach(function (l) {
+        var L = Math.hypot(l[2] - l[0], l[3] - l[1]), n = Math.max(1, Math.ceil(L / ANC_G)), st = -1, en = -1, gap = 0;
+        var flush = function () {
+          // dayanaktan en çok 1.5 mm taşabilir (kısa çıkıntı sorunsuz basılır; destek modelin kenarına kadar uzanır)
+          if (st >= 0) { var ex = Math.round(1.5 * n / L); st = Math.max(0, st - ex); en = Math.min(n, en + ex); }
+          if (st >= 0 && en > st && (en - st) * L / n >= 0.8) res.push([l[0] + (l[2] - l[0]) * st / n, l[1] + (l[3] - l[1]) * st / n, l[0] + (l[2] - l[0]) * en / n, l[1] + (l[3] - l[1]) * en / n, l[4], l[5]]);
+          st = en = -1;
+        };
+        for (var k = 0; k <= n; k++) {
+          var ok = ancHas(l[0] + (l[2] - l[0]) * k / n, l[1] + (l[3] - l[1]) * k / n);
+          if (ok) { if (st < 0) st = k; else if (gap * L / n > maxBridge) { flush(); st = k; } en = k; gap = 0; }
+          else if (st >= 0) gap++;
+        }
+        flush();
+      });
+      return res;
+    }
+    function ancSeg(a, b) {
+      if (ancLi <= 0) return true;
+      var L = Math.hypot(b[0] - a[0], b[1] - a[1]), n = Math.max(1, Math.ceil(L / ANC_G)), run = 0;
+      for (var k = 0; k <= n; k++) {
+        if (ancHas(a[0] + (b[0] - a[0]) * k / n, a[1] + (b[1] - a[1]) * k / n)) run = 0;
+        else if (++run * L / n > 1.0) return false;
+      }
+      return true;
+    }
     // Destek zikzakları her katmanda aynı sabit köşeden başlar: bağlantı parçaları üst üste biner (kafanın konumuna göre
     // başlasaydı bağlantılar her katmanda başka yerde oluşur, altları boş kalırdı)
     function supStart(reg) { if (!reg.length) return [pos.x, pos.y]; var bb = bboxOf(reg); return [bb.minX / SCALE - 50, bb.minY / SCALE - 50]; }
     // Seyrek dolgu çizgilerini tek hatta bağla: komşu çizgilerin uçları arasındaki bağlantı bölge içinde kalıyorsa
-    function joinInRegion(lines, region, maxGap, preReg, fixedStart) {
+    function joinInRegion(lines, region, maxGap, preReg, fixedStart, anchored) {
       var ordered = orderLines(lines, fixedStart || [pos.x, pos.y]);
       region = preReg || offset(region, 0.05, false);
       var polys = [], poly = null;
@@ -2324,7 +2390,7 @@
         if (poly) {
           var last = poly[poly.length - 1];
           var gap = Math.hypot(s2[0][0] - last[0], s2[0][1] - last[1]);
-          if (gap <= maxGap && connectorInside(last, s2[0], region)) { poly.push(s2[0], s2[1]); continue; }
+          if (gap <= maxGap && connectorInside(last, s2[0], region) && (!anchored || ancSeg(last, s2[0]))) { poly.push(s2[0], s2[1]); continue; }
           polys.push(poly);
         }
         poly = [s2[0], s2[1]];
@@ -2548,6 +2614,7 @@
         if (cr) comb = combContext(cr.reg, cr.nodes);
       }
 
+      ancLayer(li);
       out.push(';LAYER_CHANGE', ';Z:' + f3(Ly.z), ';HEIGHT:' + f3(h), ';LAYER:' + li);
       out.push('SET_PRINT_STATS_INFO CURRENT_LAYER=' + (li + 1));
       pushBlock(S.layerChangeGcode, { layer: li, z: f3(Ly.z) });
@@ -2930,21 +2997,27 @@
             for (var cu = 1; cu <= 2 && li + cu < nL; cu++) if (supports.cap[li + cu] && supports.cap[li + cu].length) capUp = capUp.concat(supports.cap[li + cu]);
             if (capUp.length) { preCap = intersect(body, offset(union(capUp), 1, false)); if (preCap.length) body = difference(body, preCap); }
           }
-          if (preCap.length) joinInRegion(lineFill(preCap, S.supportSpacing, 90), preCap, S.supportSpacing * 3.5, null, supStart(preCap)).forEach(function (pl) { extrudePath(pl, spP, ws, h, T.SUPPORT, acP, 1); });
+          var pbS = num(S.perfectBaseSpacing, 5), brg = pbS + 1.5;
+          if (preCap.length) joinInRegion(ancLines(lineFill(preCap, S.supportSpacing, 90), brg), preCap, S.supportSpacing * 3.5, null, supStart(preCap), true).forEach(function (pl) { extrudePath(pl, spP, ws, h, T.SUPPORT, acP, 1); });
           if (body.length) {
             // gövde: seyrek zikzak (0°); yalnızca küçük (devrilmeye yatkın) adalara çevre duvarı
             var smallB = [], bigB = [];
-            islandsOf(body).forEach(function (isl) { if (Math.abs(areaOf(isl)) < num(S.perfectWallArea, 80)) smallB = smallB.concat(isl); else bigB = bigB.concat(isl); });
+            // küçük ya da dar (gövde aralığından ince) adalara çevre duvarı: dar adada seyrek gövdeye tek çizgi düşer,
+            // üstteki sık katman ona tek noktadan tutunamaz; duvar her iki kenarda dayanak olur
+            islandsOf(body).forEach(function (isl) {
+              var ar = Math.abs(areaOf(isl)), narrow = ar < num(S.perfectWallArea, 80) || Math.abs(areaOf(opening(isl, pbS))) < ar * 0.6;
+              if (narrow) smallB = smallB.concat(isl); else bigB = bigB.concat(isl);
+            });
             var bring = smallB.length ? offset(smallB, -ws / 2, false) : [];
             if (bring.length) emitLoops(bring, spP, ws, h, T.SUPPORT, acP, 1);
             var binner = offset(bring, -ws * 0.9, false).concat(bigB);
-            if (binner.length) joinInRegion(lineFill(binner, first ? ws * 1.3 : num(S.perfectBaseSpacing, 5), first ? 90 : 0), binner, num(S.perfectBaseSpacing, 5) * 2.5, null, supStart(binner))
+            if (binner.length) joinInRegion(ancLines(lineFill(binner, first ? ws * 1.3 : pbS, first ? 90 : 0), brg), binner, pbS * 2.5, null, supStart(binner), true)
               .forEach(function (pl) { extrudePath(pl, spP, ws, h, T.SUPPORT, acP, 1); });
           }
           if (capR.length) {
             // tabla: sık çizgi (0°), altındaki sık 90° katmanları çaprazlar (gövde 0° → tabla öncesi 90° → tabla 0° → arayüz 90°)
             var cl = lineFill(capR, S.supportSpacing, 0);
-            joinInRegion(cl, capR, S.supportSpacing * 3.5, null, supStart(capR)).forEach(function (pl) { extrudePath(pl, spP, ws, h, T.SUPPORT, acP, 1); });
+            joinInRegion(ancLines(cl, brg), capR, S.supportSpacing * 3.5, null, supStart(capR), true).forEach(function (pl) { extrudePath(pl, spP, ws, h, T.SUPPORT, acP, 1); });
           }
           base = [];
         }
@@ -2975,7 +3048,7 @@
             // tek çizgi kalınlığında bağımsız ince duvarlar sallanır, devrilir; levha sağlamdır, boş gidiş ve geri çekme azalır
             // ilk katman sık (Orca gibi): üstteki her çizgi bir şeye oturur, destek tablaya iyi tutunur
             var sl = lineFill(base, first ? ws * 1.3 : S.supportSpacing, first ? 90 : 0);
-            joinInRegion(sl, base, S.supportSpacing * 3.5, null, supStart(base)).forEach(function (pl) { extrudePath(pl, spd(S.supportSpeed), ws, h, T.SUPPORT, first ? S.accelFirst : S.accelInfill, 1); });
+            joinInRegion(ancLines(sl, S.supportSpacing + 1.5), base, S.supportSpacing * 3.5, null, supStart(base), true).forEach(function (pl) { extrudePath(pl, spd(S.supportSpeed), ws, h, T.SUPPORT, first ? S.accelFirst : S.accelInfill, 1); });
           }
         }
         if (ifc.length) {
@@ -2984,8 +3057,10 @@
           // yarısı iki destek çizgisinin arasındaki boşluğa düşerdi. Arayüz üstüne oturan katmanlar sırayla döner.
           var ifPrev = li > 0 && supports.iface[li - 1].length ? offset(supports.iface[li - 1], 0.3, false) : [];
           var ifOnIf = ifPrev.length ? intersect(ifc, ifPrev) : [], ifOnBase = ifOnIf.length ? difference(ifc, ifOnIf) : ifc;
-          if (ifOnBase.length) emitLinesJoined(lineFill(ifOnBase, S.supportInterfaceSpacing + ws, 90), spd(S.supportInterfaceSpeed), ws, h, T.IFACE, S.accelInfill, 1);
-          if (ifOnIf.length) emitLinesJoined(lineFill(ifOnIf, S.supportInterfaceSpacing + ws, li % 2 ? 90 : 0), spd(S.supportInterfaceSpeed), ws, h, T.IFACE, S.accelInfill, 1);
+          // ağaç desteğinde arayüz dal uçlarına oturur, kırpılırsa model desteksiz kalır: süzgeç yalnızca levha desteklerde
+          var ifBr = S.supportType === 'tree' ? 1e9 : Math.max(S.supportSpacing, num(S.perfectBaseSpacing, 5)) + 1.5;
+          if (ifOnBase.length) emitLinesJoined(ancLines(lineFill(ifOnBase, S.supportInterfaceSpacing + ws, 90), ifBr), spd(S.supportInterfaceSpeed), ws, h, T.IFACE, S.accelInfill, 1);
+          if (ifOnIf.length) emitLinesJoined(ancLines(lineFill(ifOnIf, S.supportInterfaceSpacing + ws, li % 2 ? 90 : 0), ifBr), spd(S.supportInterfaceSpeed), ws, h, T.IFACE, S.accelInfill, 1);
           // Destek ütüleme (Orca: support ironing): en üst arayüz katmanı az akışla düzlenir, üstüne gelen yüzey düzgün olur
           if (S.supportIroning && (li + 1 >= nL || !supports.iface[li + 1].length)) {
             var irs = offset(ifc, -0.2, false);
@@ -3019,7 +3094,7 @@
     // Başlık bloğu: Moonraker/Fluidd dilimleyiciyi "; generated by AD SÜRÜM on TARİH at SAAT" satırından tanır
     var now = new Date(), p2 = function (n) { return (n < 10 ? '0' : '') + n; };
     header.push('; HEADER_BLOCK_START');
-    header.push('; generated by K1MaxDilimleyici 2.43 on ' + now.getFullYear() + '-' + p2(now.getMonth() + 1) + '-' + p2(now.getDate()) +
+    header.push('; generated by K1MaxDilimleyici 2.44 on ' + now.getFullYear() + '-' + p2(now.getMonth() + 1) + '-' + p2(now.getDate()) +
       ' at ' + p2(now.getHours()) + ':' + p2(now.getMinutes()) + ':' + p2(now.getSeconds()));
     header.push('; total layer number: ' + nL);
     header.push('; HEADER_BLOCK_END', '');
