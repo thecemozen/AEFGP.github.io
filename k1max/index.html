@@ -19,9 +19,9 @@
 </script>
 </head>
 <body data-tab="model">
-<input id="file" type="file" accept=".stl,.3mf,model/stl,model/3mf,application/sla,application/vnd.ms-pki.stl,application/octet-stream,application/zip" multiple hidden>
-<input id="fileObj" type="file" accept=".stl,.3mf,model/stl,model/3mf,application/sla,application/vnd.ms-pki.stl,application/octet-stream,application/zip" multiple hidden>
-<input id="fileAdd" type="file" accept=".stl,.3mf,model/stl,model/3mf,application/sla,application/vnd.ms-pki.stl,application/octet-stream,application/zip" multiple hidden>
+<input id="file" type="file" accept=".stl,.3mf,.step,.stp,.fbx,.obj,model/stl,model/3mf,application/sla,application/vnd.ms-pki.stl,application/octet-stream,application/zip" multiple hidden>
+<input id="fileObj" type="file" accept=".stl,.3mf,.step,.stp,.fbx,.obj,model/stl,model/3mf,application/sla,application/vnd.ms-pki.stl,application/octet-stream,application/zip" multiple hidden>
+<input id="fileAdd" type="file" accept=".stl,.3mf,.step,.stp,.fbx,.obj,model/stl,model/3mf,application/sla,application/vnd.ms-pki.stl,application/octet-stream,application/zip" multiple hidden>
 <input id="importProfile" type="file" accept=".json,application/json" hidden>
 
 <header class="top">
@@ -63,7 +63,7 @@
 
       <section class="card">
         <h2>Parçalar</h2>
-        <div id="modelInfo" class="hint">Model yüklenmedi. STL ya da 3MF açın veya buraya sürükleyin.</div>
+        <div id="modelInfo" class="hint">Model yüklenmedi. STL, 3MF, STEP, FBX ya da OBJ açın veya buraya sürükleyin.</div>
         <div id="partList" class="parts"></div>
         <div class="btn-row">
           <label class="btn small" for="file">Aç</label>

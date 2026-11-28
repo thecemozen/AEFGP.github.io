@@ -29,6 +29,7 @@ mkdir -p "$APPDIR/resources/app/app"
 cp main.js preload.js icon.ico "$APPDIR/resources/app/"
 sed -E "s/\"version\": \"[^\"]+\"/\"version\": \"$VERSION.0\"/" package.json > "$APPDIR/resources/app/package.json"
 cp ../dist/K1MaxDilimleyici.html "$APPDIR/resources/app/app/index.html"
+mkdir -p "$APPDIR/resources/app/app/occt" && cp ../occt/* "$APPDIR/resources/app/app/occt/"  # STEP okuyucu (internetsiz)
 
 echo "3/5 Program simgesi ve sürüm bilgisi"
 [ -d build/tools/node_modules/resedit ] || npm install --silent --prefix build/tools resedit@3.1.0 pe-library@1.0.1 >/dev/null

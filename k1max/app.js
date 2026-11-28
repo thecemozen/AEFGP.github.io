@@ -1,6 +1,8 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { STLLoader } from 'three/addons/loaders/STLLoader.js';
+import { FBXLoader } from './vendor/FBXLoader.js';
+import { OBJLoader } from 'three/addons/loaders/OBJLoader.js';
 import { CATEGORIES, PROCESS_SCHEMA, SLOT_COLORS, SLOT_COUNT, OLD_START_GCODE, START_GCODE, START_GCODE_V2, START_GCODE_NO_CFS, OLD_CHANGE_GCODE, CHANGE_GCODE } from './presets.js';
 import { load3MF } from './threemf.js';
 import { writeProject, readProject } from './project3mf.js';
@@ -39,7 +41,7 @@ function toBlob(text, id) {
 }
 
 // ================================================================= durum ve profiller
-const APP_VERSION = '2.37';
+const APP_VERSION = '2.38';
 const DEVICE_KEYS = ['hostIp', 'hostPort', 'apiKey', 'startLineInfo'];
 const FAST_PRESET = 'Hızlı baskı (uyarlanabilir 0.10–0.28)';
 let state = null;
@@ -728,7 +730,7 @@ function addParts(list, replace, keepCalib, asObject, opts = {}) {
 }
 
 function placeAll() {
-  if (!parts.length) { $('modelInfo').textContent = 'Model yüklenmedi. STL ya da 3MF açın veya buraya sürükleyin.'; $('editHint').hidden = true; $('tb').hidden = true; $('tbPanel').hidden = true; updateButtons(false); return; }
+  if (!parts.length) { $('modelInfo').textContent = 'Model yüklenmedi. STL, 3MF, STEP, FBX ya da OBJ açın veya buraya sürükleyin.'; $('editHint').hidden = true; $('tb').hidden = true; $('tbPanel').hidden = true; updateButtons(false); return; }
   const B = bedSize(), all = new THREE.Box3();
   let tris = 0;
   // Yerel geometri ekran kartına bir kez yüklenir; taşıma/döndürme/ölçek yalnızca nesne dönüşümünü değiştirir
@@ -823,7 +825,7 @@ async function unitDialog(o, auto) {
   const B = bedSize(), fits = (k) => d.x * k <= B.x && d.y * k <= B.y && d.z * k <= (state.printer.values.bedZ || 300);
   const opts = [[1, 'mm (olduğu gibi)'], [10, 'cm → mm (×10)'], [25.4, 'inç → mm (×25.4)'], [1000, 'metre → mm (×1000)'], [0.1, '0.1 mm birim (÷10)']];
   const k = await dialog(auto ? 'Model boyutu şüpheli' : 'Birim dönüştür',
-    `<p class="hint">${auto ? `"${escapeHtml(o.name)}" ${f(1)} boyutunda açıldı. STL dosyası birim bilgisi taşımaz; model başka bir birimle kaydedilmiş olabilir.` : `"${escapeHtml(o.name)}" şu an ${f(1)}.`} Modelin hangi birimle kaydedildiğini seçin:</p>
+    `<p class="hint">${auto ? `"${escapeHtml(o.name)}" ${f(1)} boyutunda açıldı. STL, OBJ ve FBX dosyaları birimi güvenilir taşımaz; model başka bir birimle kaydedilmiş olabilir.` : `"${escapeHtml(o.name)}" şu an ${f(1)}.`} Modelin hangi birimle kaydedildiğini seçin:</p>
      <div class="dlgGrid">${opts.map(([k2, l]) => `<label class="full"><span><input type="radio" name="unitK" value="${k2}" ${k2 === 1 ? 'checked' : ''}> ${l} → <b>${f(k2)}</b>${fits(k2) ? '' : ' <span class="hint">(tablaya sığmaz)</span>'}</span></label>`).join('')}</div>`,
     [[null, 'Vazgeç'], [() => +(document.querySelector('input[name=unitK]:checked') || {}).value || 1, 'Uygula', 'primary']]);
   if (!k || k === 1) return;
@@ -1414,9 +1416,70 @@ function analyzeModels() {
 
 // ================================================================= dosya yükleme
 const stlLoader = new STLLoader();
+// ---- diğer biçimler: FBX, OBJ (Y yukarı → Z yukarı), STEP/STP (OpenCascade, ilk kullanımda yüklenir)
+const MODEL_EXT = /\.(stl|3mf|step|stp|fbx|obj)$/i;
+function meshesToParts(root, name, yUp) {
+  root.updateMatrixWorld(true);
+  const out = [];
+  root.traverse(o => {
+    if (!o.isMesh || !o.geometry || !o.geometry.attributes || !o.geometry.attributes.position) return;
+    const g = o.geometry.index ? o.geometry.toNonIndexed() : o.geometry.clone();
+    g.applyMatrix4(o.matrixWorld);
+    if (yUp) g.rotateX(Math.PI / 2);
+    if (g.attributes.position.count >= 3) out.push({ name: o.name || `${name} #${out.length + 1}`, positions: new Float32Array(g.attributes.position.array), slot: 0 });
+  });
+  if (!out.length) throw new Error('dosyada üçgen ağ bulunamadı');
+  if (out.length === 1) out[0].name = name;
+  return out;
+}
+let occtPromise = null;
+function loadScript(src) { return new Promise((res, rej) => { const s = document.createElement('script'); s.src = src; s.onload = res; s.onerror = () => { s.remove(); rej(new Error('yüklenemedi: ' + src)); }; document.head.appendChild(s); }); }
+function loadOcct() {
+  if (occtPromise) return occtPromise;
+  // önce uygulamanın yanındaki kopya (bilgisayar sürümü, web sitesi), yoksa internetten
+  const bases = ['occt/', 'https://cdn.jsdelivr.net/npm/occt-import-js@0.0.23/dist/'];
+  occtPromise = (async () => {
+    let last = null;
+    for (const base of bases) {
+      try {
+        if (!window.occtimportjs) await loadScript(base + 'occt-import-js.js');
+        // WASM'ı kendimiz okuyup veriyoruz: file:// adresinde (bilgisayar sürümü) fetch çalışmaz, XHR çalışır
+        const wasmBinary = await new Promise((res, rej) => {
+          const x = new XMLHttpRequest(); x.open('GET', base + 'occt-import-js.wasm', true); x.responseType = 'arraybuffer';
+          x.onload = () => (x.status === 200 || (x.status === 0 && x.response && x.response.byteLength)) ? res(x.response) : rej(new Error('wasm ' + x.status));
+          x.onerror = () => rej(new Error('wasm okunamadı')); x.send();
+        });
+        return await window.occtimportjs({ wasmBinary, locateFile: (f) => base + f });
+      } catch (e) { last = e; try { delete window.occtimportjs; } catch (e2) { window.occtimportjs = undefined; } }
+    }
+    throw new Error('STEP okuyucu yüklenemedi; internet bağlantısı gerekiyor (' + (last && last.message) + ')');
+  })();
+  occtPromise.catch(() => { occtPromise = null; });
+  return occtPromise;
+}
+async function readStep(buf, name) {
+  $('busy').hidden = false; $('busyText').textContent = 'STEP okuyucu hazırlanıyor…'; $('busyBar').style.width = '20%';
+  await new Promise(r => setTimeout(r, 30));
+  try {
+    const occt = await loadOcct();
+    $('busyText').textContent = 'STEP dosyası üçgenlere çevriliyor…'; $('busyBar').style.width = '60%';
+    await new Promise(r => setTimeout(r, 30));
+    // baskı için ince ağ: kavis sapması kutunun binde biri (100 mm'de 0.05 mm), açı ~6°
+    const r = occt.ReadStepFile(new Uint8Array(buf), { linearUnit: 'millimeter', linearDeflectionType: 'bounding_box_ratio', linearDeflection: 0.0005, angularDeflection: 0.1 });
+    if (!r || !r.success || !r.meshes || !r.meshes.length) throw new Error('STEP dosyası okunamadı (katı gövde bulunamadı)');
+    return r.meshes.map((m, i) => {
+      const p = m.attributes.position.array, idx = m.index.array, a = new Float32Array(idx.length * 3);
+      for (let k = 0; k < idx.length; k++) { a[k * 3] = p[idx[k] * 3]; a[k * 3 + 1] = p[idx[k] * 3 + 1]; a[k * 3 + 2] = p[idx[k] * 3 + 2]; }
+      return { name: r.meshes.length > 1 ? (m.name || `${name} #${i + 1}`) : name, positions: a, slot: 0 };
+    }).filter(q => q.positions.length >= 9);
+  } finally { $('busy').hidden = true; }
+}
 async function readModel(file) {
   const buf = await file.arrayBuffer();
-  const name = (file.name || 'model').replace(/\.(stl|3mf)$/i, '');
+  const name = (file.name || 'model').replace(MODEL_EXT, '');
+  if (/\.(step|stp)$/i.test(file.name)) { const r = await readStep(buf, name); r.unitKnown = true; return r; }
+  if (/\.fbx$/i.test(file.name)) return meshesToParts(new FBXLoader().parse(buf, ''), name, true);
+  if (/\.obj$/i.test(file.name)) return meshesToParts(new OBJLoader().parse(new TextDecoder().decode(buf)), name, true);
   const head = new Uint8Array(buf, 0, Math.min(4, buf.byteLength));
   const isZip = head[0] === 0x50 && head[1] === 0x4b;
   if (/\.3mf$/i.test(file.name) || isZip) {
@@ -1439,7 +1502,7 @@ async function loadFiles(files, replace, asObject) {
     // "Parça ekle"de (çok renkli model) hepsi seçili nesneye parça olarak eklenir
     const groups = [];
     for (const f of files) {
-      if (/\.[a-z0-9]{2,5}$/i.test(f.name) && !/\.(stl|3mf)$/i.test(f.name)) { toast('Desteklenmeyen dosya atlandı: ' + f.name + ' (yalnızca STL ve 3MF).', true); continue; }
+      if (/\.[a-z0-9]{2,5}$/i.test(f.name) && !MODEL_EXT.test(f.name)) { toast('Desteklenmeyen dosya atlandı: ' + f.name + ' (STL, 3MF, STEP/STP, FBX, OBJ).', true); continue; }
       if (files.length > 1) { $('busy').hidden = false; $('busyText').textContent = `Dosyalar okunuyor ${groups.length + 1}/${files.length}: ${f.name}`; $('busyBar').style.width = (groups.length / files.length * 100).toFixed(0) + '%'; await new Promise(r => setTimeout(r, 0)); }
       const r = await readModel(f);
       if (r.project) { $('busy').hidden = true; await loadProject(r.project, r.name, replace || !parts.length); return; }
@@ -1468,7 +1531,8 @@ async function loadFiles(files, replace, asObject) {
     // STL birim taşımaz: çok küçük/büyük model büyük ihtimalle cm, inç ya da metre ile kaydedilmiştir (Orca da sorar)
     if (!merge) {
       const fresh = objects.filter(o => !before.has(o) && objParts(o).length);
-      for (const o of fresh) {
+      for (const [gi, o] of fresh.entries()) {
+        if (groups[gi] && groups[gi].unitKnown) continue;   // STEP birimini kendisi taşır
         const d = objDims(o), mx = Math.max(d.x, d.y, d.z);
         if (mx < 20 || mx > 1500) await unitDialog(o, true);
       }

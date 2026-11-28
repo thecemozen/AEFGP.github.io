@@ -6,7 +6,7 @@ const { app, BrowserWindow, shell, dialog, Menu } = require('electron');
 const path = require('path');
 const fs = require('fs');
 
-const MODEL_RE = /\.(stl|3mf)$/i;
+const MODEL_RE = /\.(stl|3mf|step|stp|fbx|obj)$/i;
 let win = null;
 let pending = []; // pencere hazır olmadan gelen dosyalar
 let ready = false;
