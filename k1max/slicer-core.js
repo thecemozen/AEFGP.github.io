@@ -1729,10 +1729,9 @@
       if (blk && blk[li] && blk[li].length && ov[li].length) ov[li] = difference(ov[li], offset(union(blk[li]), 1.5, false));
     }
     if (S.supportType === 'tree') return treeSupports(U, layers, S, bed, ov, gapTop, gapBot);
-    // Mükemmel destek: çıkıntının altında birkaç mm tam kaplayan "tabla" (normal destek kalitesinde yüzey), altında
-    // tablayı taşıyan, birleşerek tablaya inen içi boş seyrek gövdeler (ağaç kadar az malzeme)
-    if (S.supportType === 'perfect') return treeSupports(U, layers, S, bed, ov, gapTop, gapBot, {
-      capLayers: Math.max(S.supportInterfaceLayers + 1, Math.round(num(S.perfectCapDepth, 2) / h)), spacing: num(S.perfectPillarSpacing, 8) });
+    // Mükemmel destek: alan normal destekle aynıdır (aşağı indikçe büyür, yukarı çıktıkça hiç büyümez: hiçbir katman
+    // alttakinin dışına taşamaz, havaya çizgi atılamaz). Fark basımdadır: çıkıntının hemen altındaki birkaç mm "tabla"
+    // sık çizgiyle, gövde ise duvarlı ve seyrek zikzakla basılır (bkz. emitSupport).
     var P = [];
     for (li = nL - 1; li >= 0; li--) {
       var src = P.length ? P[0] : [];
@@ -1763,7 +1762,19 @@
       sup[li] = cont;
     }
     bottomInterface(sup, iface, U, S, gapBot);
-    return { sup: sup, iface: iface };
+    var cap = null;
+    if (S.supportType === 'perfect') {
+      // tabla: üstteki capN katman içinde çıkıntısı olan yerin altı (1 mm genişletilmiş)
+      var capN = Math.max(S.supportInterfaceLayers + 1, Math.round(num(S.perfectCapDepth, 2) / h));
+      cap = [];
+      for (li = 0; li < nL; li++) {
+        if (!sup[li].length) { cap.push([]); continue; }
+        var above = [];
+        for (var k = 1 + gapTop; k <= capN + gapTop && li + k < nL; k++) above = above.concat(ov[li + k]);
+        cap.push(above.length ? intersect(sup[li], offset(union(above), 1.0, false)) : []);
+      }
+    }
+    return { sup: sup, iface: iface, cap: cap };
   }
 
   // Ağaç destek (Orca: tree support): çıkıntıların altında uçlar açılır; uçlar her katmanda komşu dallara doğru eğilip
@@ -2869,6 +2880,26 @@
       function emitSupport() {
         var ws = first ? W.first : W.support;
         var base = supports.sup[li], ifc = supports.iface[li];
+        if (base.length && S.supportType === 'perfect' && supports.cap) {
+          out.push(';TYPE:Support');
+          var capR = supports.cap[li] && supports.cap[li].length ? intersect(base, supports.cap[li]) : [];
+          var body = capR.length ? difference(base, capR) : base;
+          var acP = first ? S.accelFirst : S.accelInfill, spP = spd(S.supportSpeed);
+          if (body.length) {
+            // gövde: her adanın çevresine duvar + seyrek zikzak (çizgiler 0°)
+            var bring = offset(body, -ws / 2, false);
+            if (bring.length) emitLoops(bring, spP, ws, h, T.SUPPORT, acP, 1);
+            var binner = offset(bring, -ws * 0.9, false);
+            if (binner.length) joinInRegion(lineFill(binner, first ? S.supportSpacing : num(S.perfectBaseSpacing, 5), 0), binner, num(S.perfectBaseSpacing, 5) * 2.5)
+              .forEach(function (pl) { extrudePath(pl, spP, ws, h, T.SUPPORT, acP, 1); });
+          }
+          if (capR.length) {
+            // tabla: sık çizgi, gövde çizgilerine dik (90°): her çizgi alttaki seyrek çizgilerin üstünden geçer
+            var cl = lineFill(capR, S.supportSpacing, 90);
+            joinInRegion(cl, capR, S.supportSpacing * 3.5).forEach(function (pl) { extrudePath(pl, spP, ws, h, T.SUPPORT, acP, 1); });
+          }
+          base = [];
+        }
         if (base.length) {
           out.push(';TYPE:Support');
           // Ağaç desteğin dalları ve küçük destek adaları: çevresine bir duvar halkası. Çizgi aralığından küçük bir dala
@@ -2900,7 +2931,12 @@
         }
         if (ifc.length) {
           out.push(';TYPE:Support interface');
-          emitLinesJoined(lineFill(ifc, S.supportInterfaceSpacing + ws, li % 2 ? 90 : 0), spd(S.supportInterfaceSpeed), ws, h, T.IFACE, S.accelInfill, 1);
+          // Arayüzün desteğe oturan ilk katmanı, alttaki destek çizgilerine (0°) dik basılır: paralel olsaydı çizgilerin
+          // yarısı iki destek çizgisinin arasındaki boşluğa düşerdi. Arayüz üstüne oturan katmanlar sırayla döner.
+          var ifPrev = li > 0 && supports.iface[li - 1].length ? offset(supports.iface[li - 1], 0.3, false) : [];
+          var ifOnIf = ifPrev.length ? intersect(ifc, ifPrev) : [], ifOnBase = ifOnIf.length ? difference(ifc, ifOnIf) : ifc;
+          if (ifOnBase.length) emitLinesJoined(lineFill(ifOnBase, S.supportInterfaceSpacing + ws, S.supportType === 'perfect' ? 0 : 90), spd(S.supportInterfaceSpeed), ws, h, T.IFACE, S.accelInfill, 1);
+          if (ifOnIf.length) emitLinesJoined(lineFill(ifOnIf, S.supportInterfaceSpacing + ws, li % 2 ? 90 : 0), spd(S.supportInterfaceSpeed), ws, h, T.IFACE, S.accelInfill, 1);
           // Destek ütüleme (Orca: support ironing): en üst arayüz katmanı az akışla düzlenir, üstüne gelen yüzey düzgün olur
           if (S.supportIroning && (li + 1 >= nL || !supports.iface[li + 1].length)) {
             var irs = offset(ifc, -0.2, false);
@@ -2934,7 +2970,7 @@
     // Başlık bloğu: Moonraker/Fluidd dilimleyiciyi "; generated by AD SÜRÜM on TARİH at SAAT" satırından tanır
     var now = new Date(), p2 = function (n) { return (n < 10 ? '0' : '') + n; };
     header.push('; HEADER_BLOCK_START');
-    header.push('; generated by K1MaxDilimleyici 2.40 on ' + now.getFullYear() + '-' + p2(now.getMonth() + 1) + '-' + p2(now.getDate()) +
+    header.push('; generated by K1MaxDilimleyici 2.41 on ' + now.getFullYear() + '-' + p2(now.getMonth() + 1) + '-' + p2(now.getDate()) +
       ' at ' + p2(now.getHours()) + ':' + p2(now.getMinutes()) + ':' + p2(now.getSeconds()));
     header.push('; total layer number: ' + nL);
     header.push('; HEADER_BLOCK_END', '');
