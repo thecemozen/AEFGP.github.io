@@ -1655,6 +1655,22 @@
     return pts;
   }
 
+  // Alt arayüz (Orca: support_interface_bottom_layers): desteğin modelin üstüne oturduğu yerde ilk N katman sık
+  // arayüz deseniyle basılır; destek o yüzeyden temiz ayrılır, oturduğu yüzeyde iz bırakmaz.
+  function bottomInterface(sup, iface, U, S, gapBot) {
+    var nB = Math.max(0, num(S.supportInterfaceBottomLayers, 2)), nL = sup.length;
+    if (!nB) return;
+    for (var li = 0; li < nL; li++) {
+      if (!sup[li].length) continue;
+      var under = [];
+      for (var g = gapBot + 1; g <= gapBot + nB && li - g >= 0; g++) under = under.concat(U[li - g]);
+      if (!under.length) continue;
+      var onModel = intersect(sup[li], offset(union(under), 0.2, false));
+      if (!onModel.length) continue;
+      iface[li] = union(iface[li].concat(onModel));
+      sup[li] = difference(sup[li], onModel);
+    }
+  }
   function computeSupports(U, layers, S, bed, paint) {
     var nL = layers.length;
     var sup = [], iface = [];
@@ -1678,6 +1694,34 @@
       // boşluk kalır ve dar şeritler sonra atılır
       if (o.length) o = union(o.concat(intersect(offset(o, layers[li].h / Math.tan(ang) + 0.05, false), difference(U[li], U[li - 1]))));
       ov.push(o);
+    }
+    // Küçük çıkıntıları yok say (Orca: support_remove_small_overhang, varsayılan açık): katmanlar boyunca birbirine
+    // değen çıkıntı adaları bir küme sayılır; kümenin birleşik alanı bir çizgi genişliği kadar daraltıldığında iki
+    // çizgi genişliğinden küçük kalıyorsa desteklenmez. Havada başlayan adalar (alt katmanda hiç tabanı yok) hariç.
+    if (S.supportRemoveSmall !== false && S.supportEnable) {
+      var fw = S.W.support, parent = [], clusters = [], prevIsl = [];
+      var find = function (a) { while (parent[a] !== a) { parent[a] = parent[parent[a]]; a = parent[a]; } return a; };
+      for (li = 1; li < nL; li++) {
+        var cur2 = islandsOf(ov[li]).map(function (isl) {
+          var id = parent.length; parent.push(id);
+          var dil = offset(isl, fw, false), bb = bboxOf(dil);
+          clusters.push({ li: li, isl: isl, tail: !intersect(offset(isl, -fw * 0.5, false), U[li - 1]).length && Math.abs(areaOf(isl)) > fw * fw * 4 && !intersect(isl, U[li - 1]).length });
+          prevIsl.forEach(function (q) { if (bb.minX <= q.bb.maxX && q.bb.minX <= bb.maxX && bb.minY <= q.bb.maxY && q.bb.minY <= bb.maxY && intersect(dil, q.isl).length) parent[find(id)] = find(q.id); });
+          return { id: id, isl: isl, bb: bb };
+        });
+        prevIsl = cur2;
+      }
+      var groups = {};
+      clusters.forEach(function (c, id) { var r = find(id); (groups[r] = groups[r] || []).push(c); });
+      Object.keys(groups).forEach(function (k) {
+        var g = groups[k];
+        if (g.some(function (c) { return c.tail; })) return;
+        var merged = union(g.reduce(function (a2, c) { return a2.concat(c.isl); }, []));
+        var er = offset(offset(merged, fw, false), -2 * fw, false);
+        var bbm = er.length ? bboxOf(er) : null;
+        if (bbm && (bbm.maxX - bbm.minX) >= 2 * fw * SCALE && (bbm.maxY - bbm.minY) >= 2 * fw * SCALE) return;
+        g.forEach(function (c) { ov[c.li] = difference(ov[c.li], offset(c.isl, 0.01, false)); });
+      });
     }
     // Destek boyası (Orca: support enforcer / blocker)
     if (enf || blk) for (li = 1; li < nL; li++) {
@@ -1714,6 +1758,7 @@
       iface[li] = difference(sup[li], cont);
       sup[li] = cont;
     }
+    bottomInterface(sup, iface, U, S, gapBot);
     return { sup: sup, iface: iface };
   }
 
@@ -1730,7 +1775,9 @@
     var x0 = Math.max(0, b.minX / SCALE - 15), y0 = Math.max(0, b.minY / SCALE - 15), x1 = Math.min(bed.x, b.maxX / SCALE + 15), y1 = Math.min(bed.y, b.maxY / SCALE + 15);
     var res = Math.max(0.4, Math.sqrt((x1 - x0) * (y1 - y0) / 160000));
     var G = { x0: x0, y0: y0, res: res, W: Math.ceil((x1 - x0) / res) + 1, H: Math.ceil((y1 - y0) / res) + 1 };
-    var tipR = Math.max(0.5, num(S.treeTipDiameter, 1.6) / 2), maxR = num(S.treeMaxDiameter, 10) / 2;
+    // Orca organik ağaç: uç çapından dal çapına kısa sürede kalınlaşır, sonra aşağı indikçe "dal çapı açısı" kadar
+    var tipR = Math.max(0.4, num(S.treeTipDiameter, 1.6) / 2), maxR = num(S.treeMaxDiameter, 10) / 2;
+    var branchR = Math.max(tipR, num(S.treeBranchDiameter, 2) / 2), growA = Math.tan(Math.max(0, Math.min(15, num(S.treeDiameterAngle, 5))) * Math.PI / 180);
     var lean = Math.tan(Math.max(10, Math.min(80, num(S.treeBranchAngle, 40))) * Math.PI / 180);
     var spacing = Math.max(1.5, num(S.treeTipSpacing, 3));
     var nIf = Math.max(0, S.supportInterfaceLayers);
@@ -1748,15 +1795,29 @@
       var ovA = (li + 1 + gapTop < nL) ? ov[li + 1 + gapTop] : [];
       if (ovA.length) {
         contact.push({ area: ovA, until: li - nIf + 1 });
-        var m2 = rasterize(ovA, G), st = Math.max(1, Math.round(spacing / G.res)), occ = new Set();
-        nodes.forEach(function (n) { occ.add(Math.floor(n.x / spacing) + ',' + Math.floor(n.y / spacing)); });
-        var spawned = 0;
-        for (var j = Math.floor(st / 2); j < G.H; j += st) for (var ii = Math.floor(st / 2); ii < G.W; ii += st) {
-          if (!m2[j * G.W + ii]) continue;
-          var x = G.x0 + (ii + 0.5) * G.res, y = G.y0 + (j + 0.5) * G.res, key = Math.floor(x / spacing) + ',' + Math.floor(y / spacing);
-          if (occ.has(key)) continue; occ.add(key); nodes.push({ x: x, y: y, r: tipR }); spawned++;
-        }
-        if (!spawned) { var q2 = bboxOf(ovA); nodes.push({ x: (q2.minX + q2.maxX) / 2 / SCALE, y: (q2.minY + q2.maxY) / 2 / SCALE, r: tipR }); }
+        var m2 = rasterize(ovA, G), st = Math.max(1, Math.round(spacing / G.res));
+        // yakınında zaten bir dal varsa yeni uç açma (her katmanda aynı çıkıntıya yeniden uç açılmasın)
+        var near2 = function (x, y, d) { for (var q = 0; q < nodes.length; q++) if (Math.abs(nodes[q].x - x) < d && Math.abs(nodes[q].y - y) < d && Math.hypot(nodes[q].x - x, nodes[q].y - y) < d) return true; return false; };
+        // her çıkıntı adasına ayrı ayrı: ızgaraya denk gelmeyen küçük/ince adaya da adanın İÇİNDE bir uç
+        islandsOf(ovA).forEach(function (isl) {
+          var mi = rasterize(isl, G), cells = [], got = 0;
+          for (var c3 = 0; c3 < mi.length; c3++) if (mi[c3]) cells.push(c3);
+          if (!cells.length) return;
+          cells.forEach(function (c3) {
+            var ii = c3 % G.W, j = (c3 / G.W) | 0;
+            if ((ii - Math.floor(st / 2)) % st || (j - Math.floor(st / 2)) % st) return;
+            var x = G.x0 + (ii + 0.5) * G.res, y = G.y0 + (j + 0.5) * G.res;
+            if (near2(x, y, spacing * 0.75)) { got++; return; }
+            nodes.push({ x: x, y: y, r: tipR, age: 0 }); got++;
+          });
+          if (!got) {
+            var bbI = bboxOf(isl), cx = (bbI.minX + bbI.maxX) / 2 / SCALE, cy = (bbI.minY + bbI.maxY) / 2 / SCALE, bc = cells[0], bdc = Infinity;
+            cells.forEach(function (c3) { var x = G.x0 + (c3 % G.W + 0.5) * G.res, y = G.y0 + (((c3 / G.W) | 0) + 0.5) * G.res, d = Math.hypot(x - cx, y - cy); if (d < bdc) { bdc = d; bc = c3; } });
+            var bx = G.x0 + (bc % G.W + 0.5) * G.res, by = G.y0 + (((bc / G.W) | 0) + 0.5) * G.res;
+            if (!near2(bx, by, spacing * 0.5)) nodes.push({ x: bx, y: by, r: tipR, age: 0 });
+          }
+        });
+        void m2;
       }
       // hareket: komşu dalların ağırlık merkezine doğru (birleşmek için), modelden kaçarak
       var moved = [];
@@ -1773,31 +1834,35 @@
           D = dAt(nx, ny);
         }
         if (D.d < Math.max(0.2, xy * 0.5)) continue; // modelin içine düştü: bu dal modelin üstünde biter
-        moved.push({ x: nx, y: ny, r: Math.min(maxR, n.r + h * 0.03) });
+        // kalınlaşma: uçtan dal çapına ~1 mm yükseklikte, sonra açıya göre
+        var age = (n.age || 0) + h, rr = n.r < branchR ? Math.min(branchR, tipR + (branchR - tipR) * age / 1.0) : n.r + h * growA;
+        moved.push({ x: nx, y: ny, r: Math.min(maxR, Math.max(n.r, rr)), age: age });
       }
       // birleştirme
       var merged = [];
       moved.sort(function (a, c) { return c.r - a.r; });
       moved.forEach(function (n) {
         for (var k3 = 0; k3 < merged.length; k3++) { var m = merged[k3]; if (Math.hypot(m.x - n.x, m.y - n.y) < (m.r + n.r) * 0.6) {
-          var A = m.r * m.r, B = n.r * n.r; m.x = (m.x * A + n.x * B) / (A + B); m.y = (m.y * A + n.y * B) / (A + B); m.r = Math.min(maxR, Math.sqrt(A + B)); return; } }
-        merged.push({ x: n.x, y: n.y, r: n.r });
+          var A = m.r * m.r, B = n.r * n.r; m.x = (m.x * A + n.x * B) / (A + B); m.y = (m.y * A + n.y * B) / (A + B); m.r = Math.min(maxR, Math.sqrt(A + B)); m.age = Math.max(m.age || 0, n.age || 0); return; } }
+        merged.push({ x: n.x, y: n.y, r: n.r, age: n.age });
       });
       nodes = merged;
       // bu katmanın destek bölgesi: dallar + arayüz katmanlarında çıkıntı alanı
-      var polys = nodes.map(function (n) { return circle(n.x, n.y, n.r); });
-      contact = contact.filter(function (c) { if (li >= c.until) { polys = polys.concat(c.area); return true; } return false; });
+      var polys = nodes.map(function (n) { return circle(n.x, n.y, n.r); }), cpoly = [];
+      contact = contact.filter(function (c) { if (li >= c.until) { cpoly = cpoly.concat(c.area); return true; } return false; });
+      polys = polys.concat(cpoly);
       var sreg = polys.length ? difference(union(polys), offset(U[li], xy, false)) : [];
       for (var g = 1; g <= gapBot && li - g >= 0 && sreg.length; g++) sreg = difference(sreg, U[li - g]);
+      // arayüz yalnızca modele değen temas alanında (dalın her katmandaki kayması arayüz sayılmaz)
+      if (cpoly.length && sreg.length) { iface[li] = intersect(sreg, union(cpoly)); sreg = difference(sreg, iface[li]); }
       sup[li] = sreg;
+      if (li === 0) var trunks0 = nodes.length ? union(nodes.map(function (n) { return circle(n.x, n.y, n.r); })) : [];
     }
-    // arayüz: üstündeki N katman içinde biten destek
-    for (li = 0; li < nL; li++) {
-      if (!sup[li].length || !nIf) continue;
-      var cont = sup[li];
-      for (var j2 = 1; j2 <= nIf && cont.length; j2++) cont = li + j2 < nL ? intersect(cont, sup[li + j2]) : [];
-      iface[li] = difference(sup[li], cont);
-      sup[li] = cont;
+    bottomInterface(sup, iface, U, S, gapBot);
+    // gövde dibinde kenarlık (Orca: tree_support_auto_brim): ince gövdeler tablada devrilmesin
+    if (trunks0 && trunks0.length && num(S.treeBrimWidth, 3) > 0) {
+      var brim0 = difference(difference(offset(trunks0, num(S.treeBrimWidth, 3), false), offset(U[0], xy + 0.5, false)), iface[0]);
+      if (brim0.length) sup[0] = union(sup[0].concat(brim0));
     }
     return { sup: sup, iface: iface };
   }
@@ -1819,7 +1884,7 @@
     var speedFactor = 1;
     var W = S.W;
     // Başlangıç makrosunun temizleme (purge) çizgisi biliniyorsa kafa onun sonundadır; ilk katman oradan başlar
-    var posKnown = false;
+    var posKnown = false, zAfterTC = false;
     if (Array.isArray(S.purgeEnd) && isFinite(S.purgeEnd[0]) && isFinite(S.purgeEnd[1])) { pos.x = +S.purgeEnd[0]; pos.y = +S.purgeEnd[1]; posKnown = true; }
     var lastSeam = [bedCx, S.bedY], islandSeam = null, prevSeams = [], curSeams = [], seamLi = -1;
     // Duvar halkalarını konturlarına göre grupla: her dış halka (ada konturu ya da delik) ve onun içe doğru halkaları.
@@ -1927,6 +1992,7 @@
       }
     }
     function unretract() {
+      if (zAfterTC) { out.push('G1 Z' + f3(pos.z) + ' F' + Math.round(S.zSpeed * 60)); zAfterTC = false; }
       if (!retracted) return;
       if (hopped > 0) out.push('G1 Z' + f3(pos.z) + ' F' + Math.round(S.zSpeed * 60));
       hopped = 0; pendingHop = 0;
@@ -1977,6 +2043,7 @@
       });
       curF = spd;
       lastPath = null;
+      if (zAfterTC) { out.push('G1 Z' + f3(pos.z) + ' F' + Math.round(S.zSpeed * 60)); zAfterTC = false; }
     }
     // pts: [[x,y]] ya da spiral için [[x,y,z]]
     // Klipper köşe hızı (square corner velocity -> junction deviation)
@@ -2348,7 +2415,9 @@
       pushBlock(fils[to].startGcode);
       if (num(fils[to].pressureAdvance, 0) > 0) out.push('SET_PRESSURE_ADVANCE ADVANCE=' + fils[to].pressureAdvance);
       curPA = null;
-      out.push('G1 Z' + f3(pos.z) + ' F' + Math.round(S.zSpeed * 60));
+      // Nozul, baskının üzerine dönene kadar kalkık kalır (Orca 2.5.1, #14968): atık kanalının yanında hemen inip
+      // basılı parçaların üzerinden alçakta geçmez; Z, bir sonraki boş hareketin sonunda indirilir.
+      zAfterTC = true;
       stats.toolChanges++;
       stats.time += S.toolChangeTime;
       applyLayerFans(li);
@@ -2443,7 +2512,7 @@
 
       var snap = { pos: { x: pos.x, y: pos.y, z: pos.z }, e: stats.e.slice(), t: stats.time, pv: preview.length, out: out.length,
         retracted: retracted, curF: curF, curAccel: curAccel, fan: JSON.stringify(fanState), ext: extruder, tc: stats.toolChanges,
-        hopped: hopped, pendingHop: pendingHop, pa: curPA, fseed: fuzzSeed };
+        hopped: hopped, pendingHop: pendingHop, pa: curPA, fseed: fuzzSeed, zatc: zAfterTC };
       speedFactor = 1;
       for (var attempt = 0; attempt < 2; attempt++) {
         emitLayer();
@@ -2454,7 +2523,7 @@
           pos.x = snap.pos.x; pos.y = snap.pos.y; pos.z = snap.pos.z;
           stats.e = snap.e.slice(); stats.time = snap.t; retracted = snap.retracted; curF = snap.curF;
           curAccel = snap.curAccel; fanState = JSON.parse(snap.fan); extruder = snap.ext; stats.toolChanges = snap.tc;
-          hopped = snap.hopped; pendingHop = snap.pendingHop; curPA = snap.pa; fuzzSeed = snap.fseed;
+          hopped = snap.hopped; pendingHop = snap.pendingHop; curPA = snap.pa; fuzzSeed = snap.fseed; zAfterTC = snap.zatc;
           speedFactor = Math.max(layerTime / minT, (num(fil().minSpeed, 20)) / Math.max(1, S.outerWallSpeed));
           out.push('; min layer time: speed ' + Math.round(speedFactor * 100) + '%');
           continue;
@@ -2766,10 +2835,15 @@
           var walled = [], open = [];
           islandsOf(base).forEach(function (isl) { if (S.supportType === 'tree' || Math.abs(areaOf(isl)) < 60) walled.push(isl); else open = open.concat(isl); });
           if (walled.length) {
-            var ring = offset(walled.reduce(function (a2, b2) { return a2.concat(b2); }, []), -ws / 2, false);
+            var wallsAll = walled.reduce(function (a2, b2) { return a2.concat(b2); }, []);
+            var ring = offset(wallsAll, -ws / 2, false);
             if (ring.length) emitLoops(ring, spd(S.supportSpeed), ws, h, T.SUPPORT, first ? S.accelFirst : S.accelInfill, 1);
             var inner = offset(ring, -ws * 0.9, false);
-            if (inner.length) open = open.concat(inner);
+            if (S.supportType === 'tree' && !first) {
+              // Orca organik ağaç gibi: dallar içi boş, yalnız duvar; kalın gövdelere ikinci duvar
+              var ring2 = inner.filter(function (pth) { return !CL.Clipper.Orientation(pth) || Math.abs(CL.Clipper.Area(pth)) > 20 * SCALE * SCALE; });
+              if (ring2.length) emitLoops(ring2, spd(S.supportSpeed), ws, h, T.SUPPORT, S.accelInfill, 1);
+            } else if (inner.length) open = open.concat(inner);
           }
           base = open;
         }
@@ -2816,7 +2890,7 @@
     // Başlık bloğu: Moonraker/Fluidd dilimleyiciyi "; generated by AD SÜRÜM on TARİH at SAAT" satırından tanır
     var now = new Date(), p2 = function (n) { return (n < 10 ? '0' : '') + n; };
     header.push('; HEADER_BLOCK_START');
-    header.push('; generated by K1MaxDilimleyici 2.33 on ' + now.getFullYear() + '-' + p2(now.getMonth() + 1) + '-' + p2(now.getDate()) +
+    header.push('; generated by K1MaxDilimleyici 2.34 on ' + now.getFullYear() + '-' + p2(now.getMonth() + 1) + '-' + p2(now.getDate()) +
       ' at ' + p2(now.getHours()) + ':' + p2(now.getMinutes()) + ':' + p2(now.getSeconds()));
     header.push('; total layer number: ' + nL);
     header.push('; HEADER_BLOCK_END', '');
