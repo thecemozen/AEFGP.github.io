@@ -39,7 +39,7 @@ function toBlob(text, id) {
 }
 
 // ================================================================= durum ve profiller
-const APP_VERSION = '2.35';
+const APP_VERSION = '2.36';
 const DEVICE_KEYS = ['hostIp', 'hostPort', 'apiKey', 'startLineInfo'];
 const FAST_PRESET = 'Hızlı baskı (uyarlanabilir 0.10–0.28)';
 let state = null;
@@ -807,6 +807,26 @@ function renderParts() {
   });
 }
 
+// ---------------- birim dönüştürme (STL dosyası birim bilgisi taşımaz; sayılar mm kabul edilir)
+function objDims(o) {
+  const b = new THREE.Box3(); objParts(o).forEach(p => { p.geom.computeBoundingBox(); b.union(p.geom.boundingBox); });
+  return { x: (b.max.x - b.min.x) * o.sx, y: (b.max.y - b.min.y) * o.sy, z: (b.max.z - b.min.z) * o.sz };
+}
+async function unitDialog(o, auto) {
+  const d = objDims(o), f = (k) => `${(d.x * k).toFixed(1)} × ${(d.y * k).toFixed(1)} × ${(d.z * k).toFixed(1)} mm`;
+  const B = bedSize(), fits = (k) => d.x * k <= B.x && d.y * k <= B.y && d.z * k <= (state.printer.values.bedZ || 300);
+  const opts = [[1, 'mm (olduğu gibi)'], [10, 'cm → mm (×10)'], [25.4, 'inç → mm (×25.4)'], [1000, 'metre → mm (×1000)'], [0.1, '0.1 mm birim (÷10)']];
+  const k = await dialog(auto ? 'Model boyutu şüpheli' : 'Birim dönüştür',
+    `<p class="hint">${auto ? `"${escapeHtml(o.name)}" ${f(1)} boyutunda açıldı. STL dosyası birim bilgisi taşımaz; model başka bir birimle kaydedilmiş olabilir.` : `"${escapeHtml(o.name)}" şu an ${f(1)}.`} Modelin hangi birimle kaydedildiğini seçin:</p>
+     <div class="dlgGrid">${opts.map(([k2, l]) => `<label class="full"><span><input type="radio" name="unitK" value="${k2}" ${k2 === 1 ? 'checked' : ''}> ${l} → <b>${f(k2)}</b>${fits(k2) ? '' : ' <span class="hint">(tablaya sığmaz)</span>'}</span></label>`).join('')}</div>`,
+    [[null, 'Vazgeç'], [() => +(document.querySelector('input[name=unitK]:checked') || {}).value || 1, 'Uygula', 'primary']]);
+  if (!k || k === 1) return;
+  objParts(o).forEach(p => p.geom.scale(k, k, k));
+  normalizeObject(o); placeFree(o);
+  placeAll(); clearPreview(); renderParts(); renderObj(); focusModels();
+  toast(`Birim dönüştürüldü: ${f(k)}`);
+}
+
 // ---------------- seçim ve seçili nesne kartı
 function select(o) {
   selObj = o || null;
@@ -1436,8 +1456,17 @@ async function loadFiles(files, replace, asObject) {
       if (r.report.changed) { p.positions = r.positions; fixes.push(repairSummary(r.report)); }
       else if (r.report.nonManifold) fixes.push(repairSummary(r.report));
     });
+    const before = new Set(objects);
     if (merge) addParts(all, false, false, false);
     else groups.forEach((g, i) => addParts(g, replace && i === 0, false, asObject || i > 0));
+    // STL birim taşımaz: çok küçük/büyük model büyük ihtimalle cm, inç ya da metre ile kaydedilmiştir (Orca da sorar)
+    if (!merge) {
+      const fresh = objects.filter(o => !before.has(o) && objParts(o).length);
+      for (const o of fresh) {
+        const d = objDims(o), mx = Math.max(d.x, d.y, d.z);
+        if (mx < 20 || mx > 1500) await unitDialog(o, true);
+      }
+    }
     setView('iso');
     setTab('view');
     if (fixes.length) toast('Model onarıldı: ' + fixes.join('; '));
@@ -3056,3 +3085,4 @@ wrap.addEventListener('pointerup', (e) => {
   if (!painting || e.pointerId !== painting.id) return;
   painting = null; clearPreview(); e.stopImmediatePropagation();
 }, true);
+$('objUnit').addEventListener('click', () => { if (selObj) unitDialog(selObj, false); });
