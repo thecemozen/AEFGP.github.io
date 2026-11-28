@@ -3,6 +3,7 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { STLLoader } from 'three/addons/loaders/STLLoader.js';
 import { FBXLoader } from './vendor/FBXLoader.js';
 import { OBJLoader } from 'three/addons/loaders/OBJLoader.js';
+import { ConvexHull } from 'three/addons/math/ConvexHull.js';
 import { CATEGORIES, PROCESS_SCHEMA, SLOT_COLORS, SLOT_COUNT, OLD_START_GCODE, START_GCODE, START_GCODE_V2, START_GCODE_NO_CFS, OLD_CHANGE_GCODE, CHANGE_GCODE } from './presets.js';
 import { load3MF } from './threemf.js';
 import { writeProject, readProject } from './project3mf.js';
@@ -41,7 +42,7 @@ function toBlob(text, id) {
 }
 
 // ================================================================= durum ve profiller
-const APP_VERSION = '2.39';
+const APP_VERSION = '2.40';
 const DEVICE_KEYS = ['hostIp', 'hostPort', 'apiKey', 'startLineInfo'];
 const FAST_PRESET = 'Hızlı baskı (uyarlanabilir 0.10–0.28)';
 let state = null;
@@ -1254,31 +1255,53 @@ $('scale').addEventListener('change', () => {
 });
 $('layflat').addEventListener('click', () => {
   if (!parts.length) return;
-  targets().forEach(o => {
-    const acc = new Map();
-    const a = new THREE.Vector3(), b = new THREE.Vector3(), c = new THREE.Vector3(), n = new THREE.Vector3();
-    objParts(o).forEach(pt => {
-      const p = pt.geom.attributes.position.array;
-      for (let i = 0; i < p.length; i += 9) {
-        a.set(p[i], p[i + 1], p[i + 2]); b.set(p[i + 3], p[i + 4], p[i + 5]); c.set(p[i + 6], p[i + 7], p[i + 8]);
-        n.subVectors(b, a).cross(c.clone().sub(a));
-        const area = n.length() / 2; if (area < 1e-9) continue;
-        n.normalize();
-        const key = `${Math.round(n.x * 50)},${Math.round(n.y * 50)},${Math.round(n.z * 50)}`;
-        const e = acc.get(key) || { area: 0, n: new THREE.Vector3() };
-        e.area += area; e.n.addScaledVector(n, area); acc.set(key, e);
-      }
-    });
-    let best = null;
-    acc.forEach(e => { if (!best || e.area > best.area) best = e; });
-    if (!best) return;
-    const q = new THREE.Quaternion().setFromUnitVectors(best.n.clone().normalize(), new THREE.Vector3(0, 0, -1));
-    const m = new THREE.Matrix4().makeRotationFromQuaternion(q);
-    objParts(o).forEach(p => p.geom.applyMatrix4(m)); normalizeObject(o);
-  });
+  let ok = 0;
+  targets().forEach(o => { if (layFlatObject(o)) ok++; });
   changed3d();
-  toast('En geniş yüzey tablaya yatırıldı.');
+  toast(ok ? 'En geniş düz yüzey tablaya yatırıldı.' : 'Modelde tablaya oturabilecek düz bir yüzey bulunamadı.', !ok);
 });
+// En geniş yüzeye yatır (Orca/PrusaSlicer yöntemi): yalnızca modelin dış zarfının (dışbükey gövde) düzlemleri adaydır,
+// çünkü model ancak bunlardan birinin üstünde durabilir. Her aday düzlemde modelin o düzleme oturan üçgenlerinin toplam
+// alanı ölçülür, en büyüğü seçilir. Zarfın yüz yönleri hep dışa baktığı için model ters çevrilmez (ağın sarım yönü
+// bozuk olsa bile).
+function layFlatObject(o) {
+  const ps = objParts(o).filter(p => p.role !== 'negative');
+  if (!ps.length) return false;
+  // benzersiz köşeler (çok büyük ağlarda örneklenir)
+  const seen = new Set(), verts = [];
+  ps.forEach(pt => { const a = pt.geom.attributes.position.array;
+    for (let i = 0; i < a.length; i += 3) { const k = Math.round(a[i] * 200) + ',' + Math.round(a[i + 1] * 200) + ',' + Math.round(a[i + 2] * 200); if (!seen.has(k)) { seen.add(k); verts.push(new THREE.Vector3(a[i], a[i + 1], a[i + 2])); } } });
+  if (verts.length < 4) return false;
+  const hull = new ConvexHull().setFromPoints(verts.length > 300000 ? verts.filter((_, i) => i % Math.ceil(verts.length / 300000) === 0) : verts);
+  // zarf yüzlerini düzleme göre birleştir
+  const planes = [];
+  hull.faces.forEach(f => {
+    const n = f.normal.clone().normalize(), d = n.dot(f.midpoint);
+    let P = planes.find(q => q.n.dot(n) > 0.9995 && Math.abs(q.d - d) < 0.05);
+    if (!P) { P = { n, d, hullArea: 0, area: 0 }; planes.push(P); }
+    P.hullArea += f.area;
+  });
+  // her düzleme oturan model üçgenlerinin alanı (düzlemde, aynı yöne bakan)
+  const A = new THREE.Vector3(), B = new THREE.Vector3(), C = new THREE.Vector3(), N = new THREE.Vector3();
+  const cand = planes.filter(P => P.hullArea > 1).sort((x, y) => y.hullArea - x.hullArea).slice(0, 60);
+  ps.forEach(pt => { const a = pt.geom.attributes.position.array;
+    for (let i = 0; i < a.length; i += 9) {
+      A.set(a[i], a[i + 1], a[i + 2]); B.set(a[i + 3], a[i + 4], a[i + 5]); C.set(a[i + 6], a[i + 7], a[i + 8]);
+      N.subVectors(B, A).cross(C.clone().sub(A)); const ar = N.length() / 2; if (ar < 1e-9) continue; N.normalize();
+      for (const P of cand) {
+        if (Math.abs(P.n.dot(A) - P.d) > 0.05 || Math.abs(P.n.dot(B) - P.d) > 0.05 || Math.abs(P.n.dot(C) - P.d) > 0.05) continue;
+        if (Math.abs(N.dot(P.n)) > 0.999) { P.area += ar; break; }   // ters sarımlı ağda da sayılır (mutlak değer)
+      }
+    } });
+  // modelin değdiği alan yoksa (ör. küre) zarf yüzü alanına göre seç
+  let best = null;
+  cand.forEach(P => { const score = P.area > 0.5 ? P.area : P.hullArea * 0.01; if (!best || score > best.score) best = Object.assign(P, { score }); });
+  if (!best) return false;
+  const q = new THREE.Quaternion().setFromUnitVectors(best.n.clone(), new THREE.Vector3(0, 0, -1));
+  const m = new THREE.Matrix4().makeRotationFromQuaternion(q);
+  objParts(o).forEach(p => p.geom.applyMatrix4(m)); normalizeObject(o);
+  return true;
+}
 
 // Birbirine değmeyen gövdeleri aynı nesne içinde ayrı parçalara böl (çok renk için)
 $('split').addEventListener('click', () => {
