@@ -1762,6 +1762,30 @@
       for (var gb = 0; gb <= gapBot && li - 1 - gb >= 0; gb++) carry = carry.concat(U[li - 1 - gb]);
       sup[li] = carry.length ? opening(intersect(sup[li], offset(union(carry), pad, false)), S.W.support) : [];
     }
+    // Oluk filtresi (diş olukları gibi): bir katmanda, modelin 3 mm yukarısına kadar taşan kısmının altına giren ama
+    // o katmandaki modelden sadece birkaç mm dışarı uzanan İNCE destek parçaları atılır (geniş çıkıntı altı kalır).
+    var minW0 = Math.max(S.W.support * 2, num(S.supportMinWidth, 1.6)), win = Math.max(1, Math.round(3 / h));
+    for (li = 0; li < nL; li++) {
+      if (!sup[li].length) continue;
+      var Cw = [];
+      for (var kk = li + 1; kk <= li + win && kk < nL; kk++) Cw = Cw.concat(U[kk]);
+      if (!Cw.length) continue;
+      var zone = difference(offset(union(Cw), xy, false), offset(U[li], xy, false));
+      if (!zone.length) continue;
+      var inZ = intersect(sup[li], zone);
+      if (!inZ.length) continue;
+      var thin = difference(inZ, opening(inZ, minW0 * 1.5));
+      if (thin.length) sup[li] = difference(sup[li], offset(thin, 0.05, false));
+    }
+    // Dar destek alanlarını at (diş olukları, ince yarıklar): 1.6 mm'den dar destek bir şey taşımaz, sökülemez de.
+    // Atma aşağıdan yukarı taşıma kuralına uyar (atılan alanın üstü de atılır).
+    var minW = Math.max(S.W.support * 2, num(S.supportMinWidth, 1.6));
+    for (li = 0; li < nL; li++) {
+      if (!sup[li].length) continue;
+      var kept = opening(sup[li], minW);
+      if (li > 0) { var carry2 = sup[li - 1].slice(); for (var gb2 = 0; gb2 <= gapBot && li - 1 - gb2 >= 0; gb2++) carry2 = carry2.concat(U[li - 1 - gb2]); kept = carry2.length ? intersect(kept, offset(union(carry2), S.W.support * 0.5, false)) : []; }
+      sup[li] = kept.length ? opening(kept, S.W.support) : [];
+    }
     // arayüz: üstündeki N katman içinde biten destek
     var N = Math.max(0, S.supportInterfaceLayers);
     for (li = 0; li < nL; li++) {
@@ -2287,9 +2311,12 @@
       if (poly) polys.push(poly);
       polys.forEach(function (p) { extrudePath(p, speed, width, height, type, accel, flow); });
     }
+    // Destek zikzakları her katmanda aynı sabit köşeden başlar: bağlantı parçaları üst üste biner (kafanın konumuna göre
+    // başlasaydı bağlantılar her katmanda başka yerde oluşur, altları boş kalırdı)
+    function supStart(reg) { if (!reg.length) return [pos.x, pos.y]; var bb = bboxOf(reg); return [bb.minX / SCALE - 50, bb.minY / SCALE - 50]; }
     // Seyrek dolgu çizgilerini tek hatta bağla: komşu çizgilerin uçları arasındaki bağlantı bölge içinde kalıyorsa
-    function joinInRegion(lines, region, maxGap, preReg) {
-      var ordered = orderLines(lines, [pos.x, pos.y]);
+    function joinInRegion(lines, region, maxGap, preReg, fixedStart) {
+      var ordered = orderLines(lines, fixedStart || [pos.x, pos.y]);
       region = preReg || offset(region, 0.05, false);
       var polys = [], poly = null;
       for (var i = 0; i < ordered.length; i++) {
@@ -2903,7 +2930,7 @@
             for (var cu = 1; cu <= 2 && li + cu < nL; cu++) if (supports.cap[li + cu] && supports.cap[li + cu].length) capUp = capUp.concat(supports.cap[li + cu]);
             if (capUp.length) { preCap = intersect(body, offset(union(capUp), 1, false)); if (preCap.length) body = difference(body, preCap); }
           }
-          if (preCap.length) joinInRegion(lineFill(preCap, S.supportSpacing, 90), preCap, S.supportSpacing * 3.5).forEach(function (pl) { extrudePath(pl, spP, ws, h, T.SUPPORT, acP, 1); });
+          if (preCap.length) joinInRegion(lineFill(preCap, S.supportSpacing, 90), preCap, S.supportSpacing * 3.5, null, supStart(preCap)).forEach(function (pl) { extrudePath(pl, spP, ws, h, T.SUPPORT, acP, 1); });
           if (body.length) {
             // gövde: seyrek zikzak (0°); yalnızca küçük (devrilmeye yatkın) adalara çevre duvarı
             var smallB = [], bigB = [];
@@ -2911,13 +2938,13 @@
             var bring = smallB.length ? offset(smallB, -ws / 2, false) : [];
             if (bring.length) emitLoops(bring, spP, ws, h, T.SUPPORT, acP, 1);
             var binner = offset(bring, -ws * 0.9, false).concat(bigB);
-            if (binner.length) joinInRegion(lineFill(binner, first ? ws * 1.3 : num(S.perfectBaseSpacing, 5), first ? 90 : 0), binner, num(S.perfectBaseSpacing, 5) * 2.5)
+            if (binner.length) joinInRegion(lineFill(binner, first ? ws * 1.3 : num(S.perfectBaseSpacing, 5), first ? 90 : 0), binner, num(S.perfectBaseSpacing, 5) * 2.5, null, supStart(binner))
               .forEach(function (pl) { extrudePath(pl, spP, ws, h, T.SUPPORT, acP, 1); });
           }
           if (capR.length) {
             // tabla: sık çizgi (0°), altındaki sık 90° katmanları çaprazlar (gövde 0° → tabla öncesi 90° → tabla 0° → arayüz 90°)
             var cl = lineFill(capR, S.supportSpacing, 0);
-            joinInRegion(cl, capR, S.supportSpacing * 3.5).forEach(function (pl) { extrudePath(pl, spP, ws, h, T.SUPPORT, acP, 1); });
+            joinInRegion(cl, capR, S.supportSpacing * 3.5, null, supStart(capR)).forEach(function (pl) { extrudePath(pl, spP, ws, h, T.SUPPORT, acP, 1); });
           }
           base = [];
         }
@@ -2948,7 +2975,7 @@
             // tek çizgi kalınlığında bağımsız ince duvarlar sallanır, devrilir; levha sağlamdır, boş gidiş ve geri çekme azalır
             // ilk katman sık (Orca gibi): üstteki her çizgi bir şeye oturur, destek tablaya iyi tutunur
             var sl = lineFill(base, first ? ws * 1.3 : S.supportSpacing, first ? 90 : 0);
-            joinInRegion(sl, base, S.supportSpacing * 3.5).forEach(function (pl) { extrudePath(pl, spd(S.supportSpeed), ws, h, T.SUPPORT, first ? S.accelFirst : S.accelInfill, 1); });
+            joinInRegion(sl, base, S.supportSpacing * 3.5, null, supStart(base)).forEach(function (pl) { extrudePath(pl, spd(S.supportSpeed), ws, h, T.SUPPORT, first ? S.accelFirst : S.accelInfill, 1); });
           }
         }
         if (ifc.length) {
@@ -2992,7 +3019,7 @@
     // Başlık bloğu: Moonraker/Fluidd dilimleyiciyi "; generated by AD SÜRÜM on TARİH at SAAT" satırından tanır
     var now = new Date(), p2 = function (n) { return (n < 10 ? '0' : '') + n; };
     header.push('; HEADER_BLOCK_START');
-    header.push('; generated by K1MaxDilimleyici 2.42 on ' + now.getFullYear() + '-' + p2(now.getMonth() + 1) + '-' + p2(now.getDate()) +
+    header.push('; generated by K1MaxDilimleyici 2.43 on ' + now.getFullYear() + '-' + p2(now.getMonth() + 1) + '-' + p2(now.getDate()) +
       ' at ' + p2(now.getHours()) + ':' + p2(now.getMinutes()) + ':' + p2(now.getSeconds()));
     header.push('; total layer number: ' + nL);
     header.push('; HEADER_BLOCK_END', '');
