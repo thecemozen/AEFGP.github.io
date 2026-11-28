@@ -39,7 +39,7 @@ function toBlob(text, id) {
 }
 
 // ================================================================= durum ve profiller
-const APP_VERSION = '2.36';
+const APP_VERSION = '2.37';
 const DEVICE_KEYS = ['hostIp', 'hostPort', 'apiKey', 'startLineInfo'];
 const FAST_PRESET = 'Hızlı baskı (uyarlanabilir 0.10–0.28)';
 let state = null;
@@ -608,6 +608,7 @@ document.querySelectorAll('[data-view]').forEach(b => b.addEventListener('click'
 // Her yüklenen dosya bir "nesne"dir: kendi konumu (x, y), Z dönüşü ve eksen başına ölçeği vardır.
 // Parçaların geometrisi nesnenin yerel koordinatlarında tutulur (XY merkezi 0, taban z=0).
 let parts = []; // { name, geom (yerel), slot, mesh, flowMul, obj }
+let hintSeen = false, hintTimer = 0;
 let objects = []; // { id, name, x, y, rotZ, sx, sy, sz, origin: {x,y,z} }
 let objSeq = 0, selObj = null;
 const partsGroup = new THREE.Group();
@@ -758,7 +759,12 @@ function placeAll() {
   $('modelInfo').innerHTML = `${sx.toFixed(1)} × ${sy.toFixed(1)} × ${sz.toFixed(1)} mm · ${tris.toLocaleString('tr-TR')} üçgen · ${objects.length} nesne, ${parts.length} parça` +
     (fits ? '' : '<br><span class="err">Kırmızı nesne tablanın dışında ya da çok yüksek! Taşıyın veya küçültün.</span>');
   partsGroup.visible = $('showModel').checked || !result;
-  $('editHint').hidden = !partsGroup.visible || !!selObj;
+  // ipucu: model yüklenince birkaç saniye görünür, sonra kaybolur (bir kez okunduktan sonra bu oturumda tekrar çıkmaz)
+  if (!partsGroup.visible || selObj || hintSeen) $('editHint').hidden = true;
+  else if ($('editHint').hidden) {
+    $('editHint').hidden = false;
+    clearTimeout(hintTimer); hintTimer = setTimeout(() => { $('editHint').hidden = true; hintSeen = true; }, 4500);
+  }
   $('tb').hidden = !partsGroup.visible;
   if (!partsGroup.visible && tbPanel !== 'view') showPanel(null);
   applyOverhangColors();
