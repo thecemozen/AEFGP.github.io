@@ -197,14 +197,24 @@
           <div><small>Nozul</small><b id="stNozzle">–</b></div>
           <div><small>Tabla</small><b id="stBed">–</b></div>
           <div><small>İlerleme</small><b id="stProg">–</b></div>
+          <div><small>Katman</small><b id="stLayer">–</b></div>
+          <div><small>Bitiş</small><b id="stEnd">–</b></div>
+          <div><small>Hazne</small><b id="stChamber">–</b></div>
+          <div><small>Fan</small><b id="stFan">–</b></div>
         </div>
+        <div class="slots-live" id="stSlots"></div>
         <div class="hint" id="stFile"></div>
         <div class="bar small"><i id="stBar"></i></div>
         <div class="btn-row">
           <button class="btn small" id="devPause">Duraklat</button>
           <button class="btn small" id="devResume">Devam</button>
           <button class="btn small danger" id="devCancel">İptal</button>
+          <button class="btn small" id="devLight" hidden>Işık</button>
         </div>
+        <div class="btn-row">
+          <button class="btn small" id="devDiag" title="Yazıcının ayar/makro dosyalarını ve son kayıtlarını tek bir metin dosyasında indirir">Tanılama paketi indir</button>
+        </div>
+        <p class="hint">Tanılama paketi: yazıcının makroları (START_PRINT, CFS), ayar dosyaları, anlık durumu ve klippy.log'un son kısmı tek dosyada iner. Bir sorunu incelemek için bu dosyayı gönderebilirsiniz (şifre/anahtar satırları gizlenir).</p>
       </section>
       <section class="card" id="camCard" hidden>
         <h2>Kamera</h2>

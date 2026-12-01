@@ -42,7 +42,7 @@ function toBlob(text, id) {
 }
 
 // ================================================================= durum ve profiller
-const APP_VERSION = '2.45';
+const APP_VERSION = '2.46';
 const DEVICE_KEYS = ['hostIp', 'hostPort', 'apiKey', 'startLineInfo'];
 const FAST_PRESET = 'Hızlı baskı (uyarlanabilir 0.10–0.28)';
 let state = null;
@@ -2332,14 +2332,26 @@ async function connect(silent) {
   updateButtons();
   return false;
 }
-function disconnect() { dev.connected = false; stopPolling(); camStop(); $('devStatusCard').hidden = true; $('camCard').hidden = true; updateButtons(); }
+// CFS yuvaları: uygulamadaki yuva ayarları (renk + filament), son dilimlemede kullanılanlar vurgulanır
+function renderLiveSlots(active) {
+  const used = parts.length ? new Set(parts.map(p => p.slot)) : null;
+  $('stSlots').innerHTML = state.slots.map((sl, i) => `<span class="${active && used && used.has(i) ? 'on' : ''}" title="Yuva ${i + 1}"><i style="background:${sl.color}"></i>${i + 1} · ${(sl.name || '').replace(/[<>&]/g, '')}</span>`).join('');
+}
+function disconnect() { dev.objs = null; dev.connected = false; stopPolling(); camStop(); $('devStatusCard').hidden = true; $('camCard').hidden = true; updateButtons(); }
 $('devConnect').addEventListener('click', () => connect(false));
 
 const STATE_TR = { standby: 'Hazır', printing: 'Basıyor', paused: 'Duraklatıldı', complete: 'Tamamlandı', cancelled: 'İptal edildi', error: 'Hata' };
 async function pollStatus() {
   if (!dev.connected) return;
   try {
-    const r = await http('GET', dev.base + '/printer/objects/query?print_stats&display_status&extruder&heater_bed', { timeout: 4000 });
+    if (!dev.objs) {   // yazıcının nesneleri (hazne sensörü, ışık) bağlantı başına bir kez
+      try { dev.objs = (json(await http('GET', dev.base + '/printer/objects/list', { timeout: 4000 })).result || {}).objects || []; } catch (e) { dev.objs = []; }
+      dev.chamberObj = dev.objs.find(o => /^temperature_sensor .*chamber/i.test(o)) || dev.objs.find(o => /^(heater_generic|temperature_sensor) .*(box|hazne|enclosure)/i.test(o)) || null;
+      dev.lightObj = dev.objs.find(o => /^output_pin (led|light|caselight|case_light)$/i.test(o)) || null;
+      $('devLight').hidden = !dev.lightObj;
+    }
+    const extra = [dev.chamberObj, dev.lightObj, 'fan', 'toolhead'].filter(o => o && (o === 'fan' || o === 'toolhead' || dev.objs.includes(o))).map(encodeURIComponent);
+    const r = await http('GET', dev.base + '/printer/objects/query?print_stats&display_status&extruder&heater_bed' + (extra.length ? '&' + extra.join('&') : ''), { timeout: 4000 });
     const st = json(r).result.status;
     dev.state = st.print_stats.state;
     $('stState').textContent = STATE_TR[dev.state] || dev.state;
@@ -2351,8 +2363,14 @@ async function pollStatus() {
     const ps = st.print_stats, info = ps.info || {}, active = dev.state === 'printing' || dev.state === 'paused';
     const left = active && prog > 0.02 && ps.print_duration > 60 ? ps.print_duration / prog - ps.print_duration : 0;
     $('stFile').textContent = (ps.filename ? 'Dosya: ' + ps.filename : '') +
-      (active && info.total_layer ? ` · Katman ${info.current_layer || 0}/${info.total_layer}` : '') +
-      (left ? ` · Kalan ~${fmtTime(left)}` : '') + (dev.state === 'complete' && ps.print_duration ? ` · Süre ${fmtTime(ps.print_duration)}` : '');
+      (left ? (ps.filename ? ' · ' : '') + `Kalan ~${fmtTime(left)}` : '') + (dev.state === 'complete' && ps.print_duration ? ` · Süre ${fmtTime(ps.print_duration)}` : '');
+    $('stLayer').textContent = info.total_layer ? `${info.current_layer || 0}/${info.total_layer}` : '–';
+    $('stEnd').textContent = left ? new Date(Date.now() + left * 1000).toLocaleTimeString('tr-TR', { hour: '2-digit', minute: '2-digit' }) : '–';
+    const ch = dev.chamberObj && st[dev.chamberObj];
+    $('stChamber').textContent = ch && ch.temperature != null ? Math.round(ch.temperature) + '°' : '–';
+    $('stFan').textContent = st.fan && st.fan.speed != null ? Math.round(st.fan.speed * 100) + '%' : '–';
+    if (dev.lightObj && st[dev.lightObj]) { dev.lightOn = st[dev.lightObj].value > 0; $('devLight').textContent = dev.lightOn ? 'Işığı kapat' : 'Işığı aç'; }
+    renderLiveSlots(active);
     printEvent(dev.state, ps);
     $('devPause').disabled = dev.state !== 'printing';
     $('devResume').disabled = dev.state !== 'paused';
@@ -2623,6 +2641,37 @@ $('devPause').addEventListener('click', () => printerCmd('/printer/print/pause',
 $('devResume').addEventListener('click', () => printerCmd('/printer/print/resume', 'Devam ediliyor…'));
 $('devCancel').addEventListener('click', async () => {
   if (await confirmDlg('Baskıyı iptal et', 'Devam eden baskı iptal edilsin mi?', 'İptal et')) printerCmd('/printer/print/cancel', 'İptal ediliyor…');
+});
+$('devLight').addEventListener('click', async () => {
+  if (!dev.lightObj) return;
+  const pin = dev.lightObj.replace(/^output_pin /, '');
+  try { await http('POST', dev.base + '/printer/gcode/script?script=' + encodeURIComponent(`SET_PIN PIN=${pin} VALUE=${dev.lightOn ? 0 : 1}`), { timeout: 6000 }); } catch (e) { toast('Komut gönderilemedi: ' + e.message, true); }
+  setTimeout(pollStatus, 500);
+});
+// Tanılama paketi: makrolar, ayar dosyaları, yazıcı durumu ve kaydın son kısmı tek metin dosyasında
+$('devDiag').addEventListener('click', async () => {
+  if (!dev.connected) { toast('Önce yazıcıya bağlanın.', true); return; }
+  const out = [], add = (t, b) => out.push(`===== ${t} =====\n${b}\n`);
+  const mask = (t) => t.replace(/^(\s*[\w.-]*(key|token|password|passwd|secret|pass)[\w.-]*\s*[:=]).*$/gim, '$1 ***');
+  const get = async (path, ms) => { const r = await http('GET', dev.base + path, { timeout: ms || 8000 }); if (r.status !== 200) throw new Error('HTTP ' + r.status); return r.text; };
+  toast('Tanılama paketi hazırlanıyor…');
+  add('uygulama', `K1 Max Dilimleyici ${APP_VERSION} · ${new Date().toISOString()}`);
+  try { add('printer/info', await get('/printer/info')); } catch (e) { add('printer/info', 'alınamadı: ' + e.message); }
+  try {
+    const objs = (json({ text: await get('/printer/objects/list') }).result || {}).objects || [];
+    add('nesneler', objs.join('\n'));
+    add('durum', await get('/printer/objects/query?' + objs.map(encodeURIComponent).join('&'), 15000));
+  } catch (e) { add('durum', 'alınamadı: ' + e.message); }
+  try {
+    const files = (json({ text: await get('/server/files/list?root=config') }).result || []).filter(f => /\.(cfg|conf|ini)$/i.test(f.path) && f.size < 400000);
+    for (const f of files.slice(0, 60)) {
+      try { add('config/' + f.path, mask(await get('/server/files/config/' + f.path.split('/').map(encodeURIComponent).join('/')))); } catch (e) { add('config/' + f.path, 'alınamadı: ' + e.message); }
+    }
+  } catch (e) { add('config', 'liste alınamadı: ' + e.message); }
+  let log = null;
+  for (const pth of ['/server/files/klippy.log', '/server/files/logs/klippy.log']) { try { log = await get(pth, 20000); break; } catch (e) { /* diğerini dene */ } }
+  add('klippy.log (son kısım)', log ? mask(log.slice(-400000)) : 'alınamadı');
+  download(new Blob([out.join('\n')], { type: 'text/plain' }), 'k1max-tanilama-' + new Date().toISOString().slice(0, 16).replace(/[:T]/g, '-') + '.txt');
 });
 $('devWeb').addEventListener('click', () => {
   const ip = $('devIp').value.trim();
