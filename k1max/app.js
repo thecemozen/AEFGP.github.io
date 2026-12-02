@@ -42,7 +42,7 @@ function toBlob(text, id) {
 }
 
 // ================================================================= durum ve profiller
-const APP_VERSION = '2.46';
+const APP_VERSION = '2.47';
 const DEVICE_KEYS = ['hostIp', 'hostPort', 'apiKey', 'startLineInfo'];
 const FAST_PRESET = 'Hızlı baskı (uyarlanabilir 0.10–0.28)';
 let state = null;
@@ -2348,9 +2348,11 @@ async function pollStatus() {
       try { dev.objs = (json(await http('GET', dev.base + '/printer/objects/list', { timeout: 4000 })).result || {}).objects || []; } catch (e) { dev.objs = []; }
       dev.chamberObj = dev.objs.find(o => /^temperature_sensor .*chamber/i.test(o)) || dev.objs.find(o => /^(heater_generic|temperature_sensor) .*(box|hazne|enclosure)/i.test(o)) || null;
       dev.lightObj = dev.objs.find(o => /^output_pin (led|light|caselight|case_light)$/i.test(o)) || null;
+      // K1: parça fanı [fan] değil, output_pin fan0 (0–255 PWM değeri 0–1 olarak raporlanır)
+      dev.fanObj = dev.objs.includes('fan') ? 'fan' : (dev.objs.find(o => /^output_pin fan0$/i.test(o)) || null);
       $('devLight').hidden = !dev.lightObj;
     }
-    const extra = [dev.chamberObj, dev.lightObj, 'fan', 'toolhead'].filter(o => o && (o === 'fan' || o === 'toolhead' || dev.objs.includes(o))).map(encodeURIComponent);
+    const extra = [dev.chamberObj, dev.lightObj, dev.fanObj].filter(o => o && dev.objs.includes(o)).map(encodeURIComponent);
     const r = await http('GET', dev.base + '/printer/objects/query?print_stats&display_status&extruder&heater_bed' + (extra.length ? '&' + extra.join('&') : ''), { timeout: 4000 });
     const st = json(r).result.status;
     dev.state = st.print_stats.state;
@@ -2368,7 +2370,8 @@ async function pollStatus() {
     $('stEnd').textContent = left ? new Date(Date.now() + left * 1000).toLocaleTimeString('tr-TR', { hour: '2-digit', minute: '2-digit' }) : '–';
     const ch = dev.chamberObj && st[dev.chamberObj];
     $('stChamber').textContent = ch && ch.temperature != null ? Math.round(ch.temperature) + '°' : '–';
-    $('stFan').textContent = st.fan && st.fan.speed != null ? Math.round(st.fan.speed * 100) + '%' : '–';
+    const fo = dev.fanObj && st[dev.fanObj], fv = fo ? (fo.speed != null ? fo.speed : fo.value) : null;
+    $('stFan').textContent = fv != null ? Math.round(fv * 100) + '%' : '–';
     if (dev.lightObj && st[dev.lightObj]) { dev.lightOn = st[dev.lightObj].value > 0; $('devLight').textContent = dev.lightOn ? 'Işığı kapat' : 'Işığı aç'; }
     renderLiveSlots(active);
     printEvent(dev.state, ps);
