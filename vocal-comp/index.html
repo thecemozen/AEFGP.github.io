@@ -65,7 +65,8 @@ kbd{font:600 12px Archivo,sans-serif;border:1px solid var(--line);border-radius:
 .knobs{display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:2px 18px;margin-top:10px}
 .k{display:grid;grid-template-columns:1fr auto;align-items:center;font-size:14px}
 .k output{font-variant-numeric:tabular-nums;font-weight:600;white-space:nowrap}
-.k input{grid-column:1/-1;width:100%;min-height:28px}
+.k input,.k select{grid-column:1/-1;width:100%;min-height:28px}
+.k select{font:15px Archivo,sans-serif;min-height:40px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--ink);padding:0 8px;margin:4px 0 8px}
 .grp{grid-column:1/-1;font-weight:700;font-size:13px;color:var(--ink2);margin-top:10px;border-top:1px solid var(--line);padding-top:8px}
 .stats{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin:14px 0}
 .stat{border:1px solid var(--line);border-radius:10px;padding:10px}
@@ -86,7 +87,7 @@ kbd{font:600 12px Archivo,sans-serif;border:1px solid var(--line);border-radius:
 <body>
 <header class="band top"><div class="wrap">
   <h1><i></i>Vokal Comp & Master</h1>
-  <p class="lede">Aynı vokalin take'lerini bırak. Sistem kendisi hizalar, her cümle için en temiz take'i seçer (perde, clip, seviye), crossfade'le birleştirir ve masterlar. İstersen sonra elle düzeltirsin.</p>
+  <p class="lede">Aynı vokalin take'lerini bırak. Sistem kendisi hizalar, her cümle için en temiz take'i seçer (perde, clip, seviye), crossfade'le birleştirir, perdeyi tona oturtur (auto-tune) ve masterlar. İstersen sonra elle düzeltirsin.</p>
   <div class="hero">
     <label class="btn pri">Take'leri seç ve otomatik yap<input type="file" id="file" accept="audio/*,.wav,.mp3,.flac,.aif,.aiff,.m4a,.ogg" multiple></label>
     <button id="autoall">Mevcut take'lerle tekrar otomatik yap</button>
@@ -126,7 +127,7 @@ kbd{font:600 12px Archivo,sans-serif;border:1px solid var(--line);border-radius:
 <section class="band"><div class="wrap rack">
   <div class="card">
     <h2>Mastering zinciri</h2>
-    <p class="note">Low cut → EQ → de-esser → kompresör → saturasyon → reverb → loudness → true-peak limiter. Otomatik modda seçili preset kullanılır.</p>
+    <p class="note">Perde düzeltme → low cut → EQ → de-esser → kompresör → saturasyon → reverb → loudness → true-peak limiter. Otomatik modda seçili preset kullanılır.</p>
     <div class="bar" id="presets"></div>
     <div class="knobs" id="knobs"></div>
   </div>
@@ -145,12 +146,12 @@ kbd{font:600 12px Archivo,sans-serif;border:1px solid var(--line);border-radius:
 
 <script>
 {
-const SR=48000,ER=200,BLK=SR/ER,RUL=28,LANE=86,COMPH=96;
+const SR=48000,ER=200,BLK=SR/ER,RUL=28,LANE=86,COMPH=96,PITCHH=170;
 const COLS=['#e5484d','#f08c00','#12a37f','#2f80ed','#8b5cf6','#d6336c','#5c940d','#e8590c'];
 const $=s=>document.querySelector(s);
 const cv=$('#cv'),ov=$('#ov'),cvw=$('#cvw'),heads=$('#heads'),desk=$('#desk');
 const probe=document.createElement('i');probe.style.display='none';document.body.append(probe);
-let ctx=null,takes=[],segs=[],undo=[],redo=[],phrases=[],regions=[],act=null,scores=null,isDemo=false,busy=false;
+let tune=null,ctx=null,takes=[],segs=[],undo=[],redo=[],phrases=[],regions=[],act=null,scores=null,isDemo=false,busy=false;
 let vS=0,vD=10,pos=0,playing=false,src=null,t0Ctx=0,t0Pos=0,listen='comp',compBuf=null,compAB=null,master=null,masterAB=null,drag=null,recCol='#d62828';
 const db2g=d=>Math.pow(10,d/20),g2db=g=>20*Math.log10(Math.max(g,1e-12));
 const tick=()=>new Promise(r=>setTimeout(r,0));
@@ -272,11 +273,11 @@ function updPlay(){const b=$('#play');b.textContent=playing?'Durdur':'Çal';b.se
 /* ---------- drawing ---------- */
 function sizeC(c){const r=cvw.getBoundingClientRect(),d=devicePixelRatio||1,w=Math.round(r.width*d),h=Math.round(r.height*d);
   if(c.width!==w||c.height!==h){c.width=w;c.height=h}const x=c.getContext('2d');x.setTransform(d,0,0,d,0,0);return[x,r.width,r.height]}
-const laneY=i=>RUL+i*LANE,compY=()=>RUL+takes.length*LANE,X=(t,W)=>(t-vS)/vD*W;
+const laneY=i=>RUL+i*LANE,compY=()=>RUL+takes.length*LANE,pitchY=()=>compY()+COMPH,X=(t,W)=>(t-vS)/vD*W;
 function wave(x,t,y,h,W,amp){const sp=vD/W,mid=y+h/2,hh=h/2-7;
   for(let px=0;px<W;px++){const ta=vS+px*sp-t.off;let b0=Math.floor(ta*ER),b1=Math.floor((ta+sp)*ER);if(b1<=b0)b1=b0+1;if(b1<=0||b0>=t.pk.length)continue;
     b0=Math.max(0,b0);b1=Math.min(t.pk.length,b1);let m=0;for(let b=b0;b<b1;b++)if(t.pk[b]>m)m=t.pk[b];m=Math.min(1,m*amp);if(m<.003)continue;const a=Math.max(.5,Math.pow(m,.75)*hh);x.fillRect(px,mid-a,1,a*2)}}
-function drawBase(){const H=takes.length?RUL+takes.length*LANE+COMPH:220;cvw.style.height=H+'px';$('#empty').style.display=takes.length?'none':'grid';
+function drawBase(){const H=takes.length?RUL+takes.length*LANE+COMPH+PITCHH:220;cvw.style.height=H+'px';$('#empty').style.display=takes.length?'none':'grid';
   const[x,W]=sizeC(cv),V=n=>{probe.style.color=`var(${n})`;return getComputedStyle(probe).color};recCol=V('--rec')||recCol;x.clearRect(0,0,W,H);if(!takes.length)return;
   x.fillStyle=V('--panel');x.fillRect(0,0,W,RUL);x.fillStyle=V('--line');x.fillRect(0,RUL-1,W,1);
   const steps=[.05,.1,.25,.5,1,2,5,10,15,30,60,120],st=steps.find(s=>s/vD*W>=80)||120;x.font='12px Archivo, sans-serif';x.textBaseline='middle';
@@ -293,9 +294,22 @@ function drawBase(){const H=takes.length?RUL+takes.length*LANE+COMPH:220;cvw.sty
   const cy=compY();x.fillStyle=V('--panel');x.fillRect(0,cy,W,COMPH);x.fillStyle=V('--ink');x.fillRect(0,cy,W,2);
   for(const g of segs){const t=takes[g.k];if(!t)continue;const gx=X(g.s,W),gw=(g.e-g.s)/vD*W;if(gx>W||gx+gw<0)continue;
     x.fillStyle=hexA(t.col,.12);x.fillRect(gx,cy+2,gw,COMPH-2);x.save();x.beginPath();x.rect(gx,cy+2,gw,COMPH-2);x.clip();x.fillStyle=t.col;wave(x,t,cy+4,COMPH-4,W,tg(t));
-    if(gw>24){x.font='600 11px Archivo, sans-serif';x.fillStyle=t.col;x.fillText('T'+(g.k+1),gx+4,cy+14)}x.restore();x.fillStyle=V('--ink2');x.fillRect(Math.round(gx),cy+2,1,COMPH-2)}}
+    if(gw>24){x.font='600 11px Archivo, sans-serif';x.fillStyle=t.col;x.fillText('T'+(g.k+1),gx+4,cy+14)}x.restore();x.fillStyle=V('--ink2');x.fillRect(Math.round(gx),cy+2,1,COMPH-2)}
+  drawPitch(x,W,V)}
+function drawPitch(x,W,V){const y0=pitchY(),h=PITCHH;x.fillStyle=V('--lane');x.fillRect(0,y0,W,h);x.fillStyle=V('--ink');x.fillRect(0,y0,W,2);
+  x.font='13px Archivo, sans-serif';x.fillStyle=V('--ink2');
+  if(!tune){x.fillText('Perde eğrisi master oluşturunca burada görünür (Perde düzeltme açıkken).',12,y0+h/2);return}
+  const{c,corr,key}=tune,k0=Math.max(0,Math.floor(vS*100)),k1=Math.min(c.length-1,Math.ceil((vS+vD)*100));let lo=Infinity,hi=-Infinity;
+  for(let k=k0;k<=k1;k++){const v=c[k];if(isNaN(v))continue;const w=v+corr[k];lo=Math.min(lo,v,w);hi=Math.max(hi,v,w)}
+  if(!isFinite(lo)){x.fillText('Bu aralıkta sesli kısım yok.',12,y0+h/2);return}
+  const midC=(lo+hi)/2,span=Math.max(800,hi-lo+250);lo=midC-span/2;hi=midC+span/2;const top=y0+8,hh=h-16,Y=v=>top+hh-(v-lo)/(hi-lo)*hh,pxs=hh/(span/100);
+  for(let m=Math.ceil(69+lo/100);m<=69+hi/100;m++){const pc=(m%12+12)%12,inK=key.set.includes(pc),yy=Math.round(Y((m-69)*100))+.5;
+    x.fillStyle=inK?V('--line'):hexA('#888888',.12);x.fillRect(42,yy,W-42,1);if(inK&&pxs>=14){x.fillStyle=V('--ink2');x.fillText(NOTE[pc]+(Math.floor(m/12)-1),4,yy+4)}}
+  const line=(f,col,lw)=>{x.strokeStyle=col;x.lineWidth=lw;x.beginPath();let on=false;for(let k=k0;k<=k1;k++){const v=c[k];if(isNaN(v)){on=false;continue}const px=X(k/100,W),py=Y(f(k));on?x.lineTo(px,py):x.moveTo(px,py);on=true}x.stroke()};
+  line(k=>c[k],hexA('#8a8d94',.9),1.5);line(k=>c[k]+corr[k],recCol,2);
+  x.font='600 12px Archivo, sans-serif';x.fillStyle=V('--ink2');x.fillText('Ton: '+key.name+' · gri: orijinal · kırmızı: düzeltilmiş',48,y0+18)}
 function drawOv(){const[x,W,H]=sizeC(ov);x.clearRect(0,0,W,H);const p=curPos();$('#time').textContent=fmt(p)+' / '+fmt(takes.length?total():0);if(!takes.length)return;
-  if(drag&&drag.moved&&drag.row!=='ruler'){const a=Math.min(drag.t0,drag.t1),b=Math.max(drag.t0,drag.t1),isC=drag.row==='comp',y=isC?compY():laneY(drag.row);
+  if(drag&&drag.moved&&drag.row!=='ruler'&&drag.row!=='pitch'){const a=Math.min(drag.t0,drag.t1),b=Math.max(drag.t0,drag.t1),isC=drag.row==='comp',y=isC?compY():laneY(drag.row);
     x.fillStyle=isC?'rgba(214,40,40,.22)':hexA(takes[drag.row].col,.3);x.fillRect(X(a,W),y,(b-a)/vD*W,isC?COMPH:LANE)}
   const px=X(p,W);if(px>=-2&&px<=W+2){x.fillStyle=recCol;x.fillRect(Math.round(px)-1,0,2,H);x.beginPath();x.moveTo(px-6,0);x.lineTo(px+6,0);x.lineTo(px,8);x.fill()}}
 function setView(s,d){const T=total();d=Math.min(Math.max(d,.25),T);s=Math.min(Math.max(0,s),T-d);vS=s;vD=d;$('#scroll').value=T>d?Math.round(s/(T-d)*1000):0;drawBase();drawOv()}
@@ -306,11 +320,11 @@ function renderHeads(){heads.innerHTML='';if(!takes.length)return;const sp=docum
     d.innerHTML=`<div class="nm"><b style="background:${t.col}">${i+1}</b><span></span></div><div class="row"><button data-a="solo" aria-pressed="${listen===i}">Dinle</button><button data-a="all">Tümü</button><button data-a="del" aria-label="Take ${i+1} kaldır">✕</button></div><div class="row"><label>ms<input data-a="off" type="number" step="5" value="${Math.round(t.off*1000)}"></label><label>dB<input data-a="gdb" type="number" step="0.5" value="${t.gdb}"></label></div>`;
     d.querySelector('span').textContent=t.name;d.title=t.name;heads.append(d)});
   const c=document.createElement('div');c.className='head';c.style.height=COMPH+'px';c.style.borderTop='2px solid var(--ink)';
-  c.innerHTML='<div class="nm"><b style="background:var(--rec)">C</b><span>Comp</span></div><small>Sürükle: sil · Tık: konum</small>';heads.append(c)}
+  c.innerHTML='<div class="nm"><b style="background:var(--rec)">C</b><span>Comp</span></div><small>Sürükle: sil · Tık: konum</small>';heads.append(c);const ph=document.createElement('div');ph.className='head';ph.style.height=PITCHH+'px';ph.style.background='var(--lane)';ph.style.borderTop='2px solid var(--ink)';ph.innerHTML='<div class="nm"><b style="background:var(--ink2)">♪</b><span>Perde</span></div><small>Melodyne tarzı eğri: gri orijinal, kırmızı düzeltilmiş</small>';heads.append(ph)}
 function removeTake(i){if(playing)pause();takes.splice(i,1);segs=segs.filter(g=>g.k!==i).map(g=>({...g,k:g.k>i?g.k-1:g.k}));takes.forEach((t,j)=>t.col=COLS[j%COLS.length]);
   undo=[];redo=[];if(listen===i)listen='comp';else if(typeof listen==='number'&&listen>i)listen--;master=null;masterAB=null;showMaster();
   if(!takes.length)segs=[];levelMatch();computePhrases();renderHeads();setListen(listen);compChanged();setView(0,total())}
-function clearAll(){if(playing)pause();takes=[];segs=[];undo=[];redo=[];phrases=[];regions=[];scores=null;master=null;masterAB=null;compBuf=null;compAB=null;isDemo=false;pos=0;listen='comp';
+function clearAll(){if(playing)pause();takes=[];segs=[];undo=[];redo=[];phrases=[];regions=[];scores=null;master=null;masterAB=null;compBuf=null;compAB=null;isDemo=false;pos=0;listen='comp';tune=null;
   renderHeads();setListen('comp');showMaster();drawBase();drawOv();updBtns()}
 function updBtns(){const n=takes.length;$('#undo').disabled=!undo.length;$('#redo').disabled=!redo.length;$('#align').disabled=n<2||busy;$('#auto').disabled=!n||busy;$('#autoall').disabled=!n||busy;
   $('#mbtn').disabled=!segs.length||busy;$('#dlc').disabled=!segs.length;$('#dlm').disabled=!master;document.querySelector('.seg [data-l=master]').disabled=!master;$('#play').disabled=!n}
@@ -373,26 +387,76 @@ async function reverb(x,o){const L=x.length+Math.round((o.size+.2)*SR),oc=new Of
   const w=o.rev/100*1.2,wl=rr.getChannelData(0),wr=rr.getChannelData(1),A=new Float32Array(L),B=new Float32Array(L);
   for(let i=0;i<L;i++){const d=i<x.length?x[i]:0;A[i]=d+wl[i]*w;B[i]=d+wr[i]*w}return[A,B]}
 
+/* ---------- pitch correction ---------- */
+const NOTE=['Do','Do#','Re','Re#','Mi','Fa','Fa#','Sol','Sol#','La','La#','Si'];
+const MAJ=[6.35,2.23,3.48,2.33,4.38,4.09,2.52,5.19,2.39,3.66,2.29,2.88],MIN=[6.33,2.68,3.52,5.38,2.6,3.53,2.54,4.75,3.98,2.69,3.34,3.17];
+const SC={M:[0,2,4,5,7,9,11],m:[0,2,3,5,7,8,10]};
+function trackF0(x){const D=6,sr=SR/D,n=Math.floor(x.length/D),y=new Float32Array(n),F=Math.ceil(x.length/480),H=80,W=240,tmin=8,tmax=115;
+  for(let i=0;i<n;i++){let s=0;for(let j=0;j<D;j++)s+=x[i*D+j];y[i]=s/D}
+  const en=new Float32Array(F);for(let k=0;k<F;k++){const st=k*H-W/2;let s=0,c=0;for(let i=Math.max(0,st);i<Math.min(n,st+W);i++){s+=y[i]*y[i];c++}en[k]=c?Math.sqrt(s/c):0}
+  const thr=amax(en)*db2g(-38),df=new Float32Array(tmax+2),c=new Float32Array(F).fill(NaN);
+  for(let k=0;k<F;k++){const st=k*H-W/2;if(en[k]<thr||st<0||st+W+tmax+1>=n)continue;let cum=0;
+    for(let tau=1;tau<=tmax+1;tau++){let s=0;for(let i=0;i<W;i++){const d=y[st+i]-y[st+i+tau];s+=d*d}cum+=s;df[tau]=cum>0?s*tau/cum:1}
+    let f=-1;for(let tau=tmin;tau<=tmax;tau++){if(df[tau]<.12){while(tau+1<=tmax&&df[tau+1]<df[tau])tau++;f=tau;break}}if(f<0)continue;
+    // refine on full-rate signal
+    const T0=Math.round(f*D),cs=k*480-720;if(cs<0||cs+1440+T0+8>=x.length)continue;let bt=T0,bv=Infinity;const dv=[];
+    for(let t=T0-7;t<=T0+7;t++){let s=0;for(let i=0;i<1440;i+=2){const d=x[cs+i]-x[cs+i+t];s+=d*d}dv.push(s);if(s<bv){bv=s;bt=t}}
+    const j=bt-(T0-7);let tt=bt;if(j>0&&j<dv.length-1){const a=dv[j-1],b=dv[j],cc=dv[j+1],den=a-2*b+cc;if(den>0)tt=bt+.5*(a-cc)/den}
+    c[k]=1200*Math.log2(SR/tt/440)}
+  // clean: drop short runs, fix outliers, fill small gaps
+  const runs=[];for(let k=0;k<F;){if(isNaN(c[k])){k++;continue}let e=k;while(e<F&&!isNaN(c[e]))e++;runs.push([k,e]);k=e}
+  for(const[a,b]of runs){if(b-a<4){for(let k=a;k<b;k++)c[k]=NaN;continue}const m=c.slice(a,b);
+    for(let k=a;k<b;k++){const w=[];for(let j=Math.max(a,k-2);j<=Math.min(b-1,k+2);j++)w.push(m[j-a]);const md=median(w);if(Math.abs(c[k]-md)>300)c[k]=md}}
+  for(let k=1;k<F;k++){if(!isNaN(c[k])||isNaN(c[k-1]))continue;let e=k;while(e<F&&isNaN(c[e])&&e-k<4)e++;if(e<F&&!isNaN(c[e])&&e-k<=3&&Math.abs(c[e]-c[k-1])<250){for(let j=k;j<e;j++)c[j]=c[k-1]+(c[e]-c[k-1])*(j-k+1)/(e-k+1)}k=e}
+  return c}
+function detectKey(c){const h=new Array(12).fill(0);for(const v of c)if(!isNaN(v))h[((Math.round(69+v/100))%12+12)%12]++;
+  const pear=(a,b)=>{const ma=a.reduce((p,q)=>p+q)/12,mb=b.reduce((p,q)=>p+q)/12;let n=0,da=0,db=0;for(let i=0;i<12;i++){n+=(a[i]-ma)*(b[i]-mb);da+=(a[i]-ma)**2;db+=(b[i]-mb)**2}return n/Math.sqrt(da*db||1)};
+  let best={r:-2,root:9,mode:'m'};for(let k=0;k<12;k++)for(const[mode,pr]of[['M',MAJ],['m',MIN]]){const r=pear(h,h.map((_,i)=>pr[(i-k+12)%12]));if(r>best.r)best={r,root:k,mode}}return best}
+function resolveKey(sel,c){if(sel==='chrom')return{name:'Kromatik',set:[0,1,2,3,4,5,6,7,8,9,10,11]};let root,mode,auto=false;
+  if(!sel||sel==='auto'){const k=detectKey(c);root=k.root;mode=k.mode;auto=true}else{root=parseInt(sel);mode=sel.slice(-1)}
+  return{name:NOTE[root]+(mode==='M'?' majör':' minör')+(auto?' (otomatik)':''),set:SC[mode].map(x=>(x+root)%12)}}
+function tuneCurve(c,o,key){const F=c.length,a=o.spd<=0?1:1-Math.exp(-.01/(o.spd/1000)),st=o.tune/100,corr=new Float32Array(F);
+  const ok=m=>key.set.includes(((m%12)+12)%12),near=m=>{let b=Math.round(m),bd=Infinity;for(let q=Math.round(m)-2;q<=Math.round(m)+2;q++)if(ok(q)&&Math.abs(q-m)<bd){bd=Math.abs(q-m);b=q}return b};
+  let s=0,tg_=null,run=0;
+  for(let k=0;k<F;k++){if(isNaN(c[k])){if(run){const r=Math.min(3,run);for(let j=1;j<=r;j++)corr[k-j]*=j/(r+1)}tg_=null;run=0;continue}
+    if(!run)s=c[k];else s+=a*(c[k]-s);const m=69+s/100;if(tg_==null||Math.abs(m-tg_)>.7)tg_=near(m);
+    let v=st*(tg_-m)*100;if(run<3)v*=(run+1)/4;corr[k]=v;run++}
+  return corr}
+function psola(x,c,corr){const n=x.length,HOP=480;
+  const cAt=t=>{const k=t/HOP,k0=Math.floor(k),a=c[k0],b=c[k0+1],f=k-k0;if(isNaN(a)&&isNaN(b))return NaN;if(isNaN(a))return f>.5?b:NaN;if(isNaN(b)||b===undefined)return f<.5?a:NaN;return a+(b-a)*f};
+  const rAt=t=>{const k=t/HOP,k0=Math.floor(k),a=corr[k0]||0,b=corr[k0+1]||0;return Math.pow(2,(a+(b-a)*(k-k0))/1200)};
+  const per=t=>{const v=cAt(t);return isNaN(v)?HOP:Math.min(800,Math.max(40,SR/(440*Math.pow(2,v/1200))))};
+  const marks=[];for(let t=0;t<n;){marks.push(Math.round(t));t+=per(t)}
+  const out=new Float32Array(n),ws=new Float32Array(n);let ai=0,ts=0;
+  while(ts<n){while(ai+1<marks.length&&Math.abs(marks[ai+1]-ts)<=Math.abs(marks[ai]-ts))ai++;const am=marks[ai],P=Math.round(per(am)),voiced=!isNaN(cAt(am));
+    if(!voiced&&Math.abs(ts-am)<HOP)ts=am;const r=voiced?rAt(ts):1,t0=Math.round(ts);
+    for(let j=1-P;j<P;j++){const i=t0+j,s=am+j;if(i<0||i>=n||s<0||s>=n)continue;const w=.5+.5*Math.cos(Math.PI*j/P);out[i]+=x[s]*w;ws[i]+=w}
+    ts+=P/r}
+  for(let i=0;i<n;i++)out[i]=ws[i]>1e-4?out[i]/Math.max(ws[i],.5):0;return out}
+
 /* ---------- mastering ---------- */
-const PR=[['Ton'],['hpf','Low cut','Hz',40,200,1],['mud','Çamur kesme · 300 Hz','dB',-8,4,.5],['pres','Presence · 3 kHz','dB',-4,8,.5],['air','Hava · 12 kHz','dB',-4,8,.5],
+const PR=[['Perde düzeltme'],['key'],['tune','Düzeltme gücü','%',0,100,1],['spd','Yumuşaklık (0 = robot)','ms',0,300,5],['Ton'],['hpf','Low cut','Hz',40,200,1],['mud','Çamur kesme · 300 Hz','dB',-8,4,.5],['pres','Presence · 3 kHz','dB',-4,8,.5],['air','Hava · 12 kHz','dB',-4,8,.5],
   ['Dinamik'],['ess','De-esser','dB',0,12,.5],['thr','Kompresör eşiği','dB',-40,-6,1],['ratio','Oran',':1',1,10,.5],['att','Atak','ms',.5,50,.5],['rel','Bırakma','ms',20,500,5],['sat','Sıcaklık (saturasyon)','%',0,100,1],
   ['Alan ve çıkış'],['rev','Reverb','%',0,60,1],['size','Oda boyu','s',.4,4,.1],['lufs','Hedef loudness','LUFS',-20,-7,.5],['ceil','Tavan (true peak)','dBTP',-3,-.1,.1]];
-const PRESETS={'Doğal':{hpf:75,mud:-1.5,pres:1.5,air:2,ess:4,thr:-24,ratio:2.5,att:10,rel:150,sat:5,rev:0,size:1.4,lufs:-16,ceil:-1},
-  'Pop parlak':{hpf:90,mud:-3,pres:3,air:4,ess:6,thr:-26,ratio:4,att:4,rel:100,sat:15,rev:12,size:1.6,lufs:-14,ceil:-1},
-  'Rap sıkı':{hpf:100,mud:-3.5,pres:4,air:2.5,ess:5,thr:-28,ratio:6,att:2,rel:80,sat:25,rev:0,size:1.2,lufs:-11,ceil:-1},
-  'Sıcak akustik':{hpf:70,mud:-1,pres:1,air:1,ess:3,thr:-22,ratio:2,att:15,rel:200,sat:30,rev:20,size:2.2,lufs:-16,ceil:-1}};
+const PRESETS={'Doğal':{key:'auto',tune:50,spd:160,hpf:75,mud:-1.5,pres:1.5,air:2,ess:4,thr:-24,ratio:2.5,att:10,rel:150,sat:5,rev:0,size:1.4,lufs:-16,ceil:-1},
+  'Pop parlak':{key:'auto',tune:80,spd:90,hpf:90,mud:-3,pres:3,air:4,ess:6,thr:-26,ratio:4,att:4,rel:100,sat:15,rev:12,size:1.6,lufs:-14,ceil:-1},
+  'Rap sıkı':{key:'auto',tune:90,spd:40,hpf:100,mud:-3.5,pres:4,air:2.5,ess:5,thr:-28,ratio:6,att:2,rel:80,sat:25,rev:0,size:1.2,lufs:-11,ceil:-1},
+  'Sıcak akustik':{key:'auto',tune:40,spd:200,hpf:70,mud:-1,pres:1,air:1,ess:3,thr:-22,ratio:2,att:15,rel:200,sat:30,rev:20,size:2.2,lufs:-16,ceil:-1}};
 let O={...PRESETS['Pop parlak']},preset='Pop parlak';
 try{const s=JSON.parse(localStorage.getItem('vcm-opts')||'null');if(s&&s.O){O={...O,...s.O};preset=s.p||''}}catch(e){}
 function saveOpts(){try{localStorage.setItem('vcm-opts',JSON.stringify({O,p:preset}))}catch(e){}}
 function renderKnobs(){$('#presets').innerHTML=Object.keys(PRESETS).map(k=>`<button data-p="${k}" aria-pressed="${k===preset}">${k}</button>`).join('');
-  $('#knobs').innerHTML=PR.map(p=>p.length===1?`<div class="grp">${p[0]}</div>`:`<label class="k"><span>${p[1]}</span><output id="o-${p[0]}"></output><input type="range" id="p-${p[0]}" data-k="${p[0]}" min="${p[3]}" max="${p[4]}" step="${p[5]}"></label>`).join('');syncKnobs()}
-function syncKnobs(){for(const p of PR){if(p.length===1)continue;const i=$('#p-'+p[0]);i.value=O[p[0]];$('#o-'+p[0]).textContent=(+O[p[0]]).toFixed(p[5]<1?1:0)+' '+p[2]}}
+  $('#knobs').innerHTML=PR.map(p=>p[0]==='key'?`<label class="k"><span>Ton / gam</span><select id="keysel"><option value="auto">Otomatik tespit</option><option value="chrom">Kromatik (her nota)</option>${NOTE.map((n,i)=>`<option value="${i}M">${n} majör</option><option value="${i}m">${n} minör</option>`).join('')}</select></label>`:p.length===1?`<div class="grp">${p[0]}</div>`:`<label class="k"><span>${p[1]}</span><output id="o-${p[0]}"></output><input type="range" id="p-${p[0]}" data-k="${p[0]}" min="${p[3]}" max="${p[4]}" step="${p[5]}"></label>`).join('');syncKnobs()}
+function syncKnobs(){$('#keysel').value=O.key||'auto';for(const p of PR){if(p.length===1)continue;const i=$('#p-'+p[0]);i.value=O[p[0]];$('#o-'+p[0]).textContent=(+O[p[0]]).toFixed(p[5]<1?1:0)+' '+p[2]}}
 $('#presets').addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;preset=b.dataset.p;O={...PRESETS[preset]};document.querySelectorAll('#presets button').forEach(x=>x.setAttribute('aria-pressed',x===b));syncKnobs();saveOpts()});
-$('#knobs').addEventListener('input',e=>{const k=e.target.dataset.k;if(!k)return;O[k]=+e.target.value;preset='';document.querySelectorAll('#presets button').forEach(x=>x.setAttribute('aria-pressed',false));syncKnobs();saveOpts()});
+$('#knobs').addEventListener('input',e=>{const k=e.target.dataset.k||(e.target.id==='keysel'?'key':'');if(!k)return;O[k]=k==='key'?e.target.value:+e.target.value;preset='';document.querySelectorAll('#presets button').forEach(x=>x.setAttribute('aria-pressed',false));syncKnobs();saveOpts()});
 
 async function runMaster(quiet){if(!segs.length){toast('Önce comp oluştur');return}const btn=$('#mbtn');btn.disabled=true;const o={...O};
   try{status('Master: comp birleştiriliyor…');await tick();const comp=renderComp(),lin=lufs([comp]);if(!isFinite(lin))throw new Error('Comp sessiz');
-    const x=comp.slice();scale(x,db2g(-20-lin));status('Master: EQ…');await tick();
+    let x=comp.slice();tune=null;
+    if(o.tune>0){status('Perde analiz ediliyor…');await tick();const c=trackF0(comp),key=resolveKey(o.key,c);status(`Perde düzeltiliyor (${key.name})…`);await tick();
+      const corr=tuneCurve(c,o,key);x=psola(comp,c,corr);let s=0,nv=0;for(let k=0;k<c.length;k++)if(!isNaN(c[k])){s+=Math.abs(corr[k]);nv++}tune={c,corr,key,avg:nv?s/nv:0};drawBase()}
+    scale(x,db2g(-20-lufs([x])));status('Master: EQ…');await tick();
     biq(x,rbj('hp',o.hpf,Math.SQRT1_2));biq(x,rbj('hp',o.hpf,Math.SQRT1_2));biq(x,rbj('pk',300,1,o.mud));biq(x,rbj('pk',3200,.9,o.pres));biq(x,rbj('hs',12000,Math.SQRT1_2,o.air));
     let es=0;if(o.ess>0){status('Master: de-esser…');await tick();es=deess(x,o.ess)}
     status('Master: kompresör…');await tick();const cr=compress(x,o);
@@ -408,7 +472,7 @@ function showMaster(){const m=master,el=$('#mout');if(!m){el.innerHTML='<p class
   el.innerHTML=`${m.stale?'<p class="warn">Comp değişti: master\'ı yeniden oluştur.</p>':''}<div class="stats">
   <div class="stat"><small>Loudness (entegre)</small><strong>${m.lout.toFixed(1)} LUFS</strong><div class="meter"><i style="width:${pc(m.lout)}%"></i><u style="left:${pc(m.o.lufs)}%"></u></div><small>Giriş ${m.lin.toFixed(1)} LUFS · çizgi = hedef</small></div>
   <div class="stat"><small>True peak</small><strong>${m.tp.toFixed(1)} dBTP</strong><small>Tavan ${m.o.ceil.toFixed(1)} dBTP</small></div>
-  <div class="stat"><small>Kompresör maks.</small><strong>${m.cr.toFixed(1)} dB</strong></div>
+  ${tune?`<div class="stat" style="grid-column:1/-1"><small>Perde düzeltme</small><strong>${tune.key.name}</strong><small>Ortalama düzeltme ${tune.avg.toFixed(0)} cent · güç %${m.o.tune}</small></div>`:''}<div class="stat"><small>Kompresör maks.</small><strong>${m.cr.toFixed(1)} dB</strong></div>
   <div class="stat"><small>De-esser / limiter maks.</small><strong>${m.es.toFixed(1)} / ${m.lim.toFixed(1)} dB</strong></div></div>`}
 
 /* ---------- export ---------- */
@@ -431,10 +495,10 @@ async function exportMaster(){if(master)await save('vokal-master.wav',wav(master
 
 /* ---------- events ---------- */
 function hit(e){const r=ov.getBoundingClientRect(),x=e.clientX-r.left,y=e.clientY-r.top,t=Math.max(0,Math.min(total(),vS+x/r.width*vD));
-  return{x,t,row:y<RUL?'ruler':y<compY()?Math.floor((y-RUL)/LANE):'comp'}}
+  return{x,t,row:y<RUL?'ruler':y<compY()?Math.floor((y-RUL)/LANE):y<pitchY()?'comp':'pitch'}}
 ov.addEventListener('pointerdown',e=>{if(!takes.length||e.button>0)return;const h=hit(e);drag={row:h.row,t0:h.t,t1:h.t,x0:h.x,moved:false};ov.setPointerCapture(e.pointerId);if(h.row==='ruler')seek(h.t)});
 ov.addEventListener('pointermove',e=>{if(!drag)return;const h=hit(e);drag.t1=h.t;if(Math.abs(h.x-drag.x0)>4)drag.moved=true;if(drag.row==='ruler')seek(h.t);else drawOv()});
-ov.addEventListener('pointerup',()=>{if(!drag)return;const d=drag;drag=null;if(d.row==='ruler')return;if(!d.moved){seek(d.t0);return}
+ov.addEventListener('pointerup',()=>{if(!drag)return;const d=drag;drag=null;if(d.row==='ruler')return;if(!d.moved||d.row==='pitch'){seek(d.t0);return}
   const a=snap(Math.min(d.t0,d.t1)),b=snap(Math.max(d.t0,d.t1));if(d.row==='comp')assign(a,b,-1);else assign(a,b,d.row);drawOv()});
 ov.addEventListener('pointercancel',()=>{drag=null;drawOv()});
 ov.addEventListener('dblclick',e=>{const h=hit(e);if(typeof h.row==='number')pickRegion(h.t,h.row)});
