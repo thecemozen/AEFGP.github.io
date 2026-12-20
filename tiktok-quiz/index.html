@@ -1,0 +1,62 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>1 mi 2 mi? – TikTok Live Quiz</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #0b1530; overflow: hidden; font-family: system-ui, "Segoe UI", sans-serif; }
+  body { display: flex; align-items: center; justify-content: center; }
+  canvas { display: block; }
+  #panel {
+    position: fixed; top: 12px; left: 12px; width: 300px; z-index: 10;
+    background: rgba(15, 18, 40, 0.94); color: #fff; border-radius: 14px; padding: 14px;
+    font-size: 14px; box-shadow: 0 10px 30px rgba(0,0,0,.4);
+  }
+  #panel.hidden { display: none; }
+  #panel h3 { margin: 0 0 8px; font-size: 16px; }
+  #panel label { display: block; margin: 8px 0 4px; color: #aab; font-size: 12px; }
+  #panel input { width: 100%; box-sizing: border-box; padding: 8px; border-radius: 8px; border: 0; font-size: 14px; }
+  #panel .row { display: flex; gap: 6px; margin-top: 8px; flex-wrap: wrap; }
+  #panel button { flex: 1; padding: 8px 6px; border: 0; border-radius: 8px; background: #fe2c55; color: #fff; font-weight: 700; cursor: pointer; }
+  #panel button.alt { background: #2b3463; }
+  #status { margin-top: 8px; font-size: 12px; color: #ffcf5c; min-height: 16px; }
+  #panel small { display: block; margin-top: 10px; color: #8890b0; line-height: 1.5; }
+</style>
+</head>
+<body>
+<canvas id="game" width="1080" height="1920"></canvas>
+
+<div id="panel">
+  <h3>🎮 Yayın Kontrol Paneli</h3>
+  <label>TikTok kullanıcı adın (yayında olmalı)</label>
+  <div class="row" style="margin-top:0">
+    <input id="tt-user" placeholder="@kullaniciadi" style="flex:2">
+    <button id="btn-connect">Bağlan</button>
+  </div>
+  <div id="status">Sunucu bekleniyor…</div>
+
+  <label>Soru süresi (saniye)</label>
+  <input id="time" type="number" min="5" max="120">
+
+  <div class="row">
+    <button id="btn-start" class="alt">▶ Başlat / Duraklat</button>
+    <button id="btn-next" class="alt">⏭ Sonraki</button>
+  </div>
+  <div class="row">
+    <button id="btn-bots" class="alt">🤖 +10 Bot</button>
+    <button id="btn-clear" class="alt">Botları sil</button>
+    <button id="btn-reset" class="alt">Sıfırla</button>
+  </div>
+
+  <label>Test mesajı (ör. <b>Ali: 1</b> ya da <b>Ali: hediye</b>)</label>
+  <form id="test-form"><input id="test-msg" placeholder="Ali: 2"></form>
+
+  <div class="row"><button id="btn-hide">Paneli gizle (H)</button></div>
+  <small>Kısayollar: <b>H</b> panel · <b>Boşluk</b> başlat/duraklat · <b>N</b> sonraki · <b>B</b> bot ekle</small>
+</div>
+
+<script src="questions.js"></script>
+<script src="game.js"></script>
+</body>
+</html>
