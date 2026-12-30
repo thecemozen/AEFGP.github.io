@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="AppTheme" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/bg</item>
+        <item name="android:colorAccent">@color/amber</item>
+        <item name="android:colorPrimary">@color/panel</item>
+        <item name="android:statusBarColor">@color/bg</item>
+        <item name="android:navigationBarColor">@color/bg</item>
+    </style>
+    <color name="bg">#FF15171C</color>
+    <color name="panel">#FF20242C</color>
+    <color name="line">#FF3A414E</color>
+    <color name="text">#FFF2EFE8</color>
+    <color name="dim">#FFA3A9B5</color>
+    <color name="amber">#FFFFB84D</color>
+    <color name="amber_dim">#FF8A6A38</color>
+    <color name="wave_dim">#FF6B7280</color>
+    <color name="red">#FFFF5A4F</color>
+</resources>
