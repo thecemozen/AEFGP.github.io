@@ -58,6 +58,31 @@ class MasterTest {
         assertEquals(level(dry, SR * 2, 9600), level(x, SR * 2, 9600), 0.7)
     }
 
+    /** Kullanıcı şikâyeti: kısık kayıt yükseltilirken suslardaki uğultu da geri geliyordu. */
+    @Test fun quietNoisyTakeHasSilentPausesAfterMastering() {
+        val sing = melody { 15.0 }
+        val pause = SR * 3 / 2
+        val x = FloatArray(pause + sing.size + pause)
+        for (i in sing.indices) x[pause + i] = sing[i] * 0.12f
+        val fan = Biquad.lowpass(900.0)
+        for (i in x.indices) {
+            val swell = 1 + 0.4 * sin(2 * PI * 0.4 * i / SR)
+            x[i] += (fan.next(rnd.nextGaussian()) * 0.012 * swell + rnd.nextGaussian() * 0.0008 + 0.0015 * sin(2 * PI * 100 * i / SR)).toFloat()
+        }
+        fun pauseDb(a: FloatArray) = db(rms(a.copyOfRange(SR / 4, SR * 5 / 4)))
+        fun voiceDb(a: FloatArray) = db(rms(a.copyOfRange(pause, pause + sing.size)))
+        val before = pauseDb(x); val gapBefore = voiceDb(x) - before
+        val (o, _) = VocalMaster(Preset.POP.settings).process(x, SR) { _, _ -> }
+        println("sus: %.0f → %.0f dB, sözle fark %.0f → %.0f dB".format(before, pauseDb(o.left), gapBefore, voiceDb(o.left) - pauseDb(o.left)))
+        assertTrue(pauseDb(o.left) < before - 15)
+        assertTrue(voiceDb(o.left) - pauseDb(o.left) > 45)
+        // Hiçbir nota yutulmamalı.
+        for (k in 0 until 20) {
+            val s = pause + k * SR * 6 / 10
+            assertTrue("nota $k", db(rms(o.left.copyOfRange(s + SR / 10, s + SR * 4 / 10))) > voiceDb(o.left) - 10)
+        }
+    }
+
     @Test fun repairsClickAndClipping() {
         val x = voice(1.0) { 220.0 }
         val ref = x.copyOf()

@@ -3,7 +3,7 @@
 Telefonda kaydedilen vokali tek dokunuşla temizleyen, notaya oturtan ve mastering'ini yapan Android uygulaması.
 İnternet izni yoktur; ses telefondan çıkmaz.
 
-İşlem sırası: patlama ve tıkırtı onarımı → gürültü ve yankı temizliği → nefes/oda kısma → ton düzeltme →
+İşlem sırası: patlama ve tıkırtı onarımı → gürültü ve yankı temizliği → susları kapatma → ton düzeltme →
 otomatik ekolayzer → de-esser → kompresör → doygunluk → reverb → LUFS hedefi ve tepe sınırlayıcı.
 
 - `dsp/`: ses motoru, saf Kotlin, Android'e bağlı değil

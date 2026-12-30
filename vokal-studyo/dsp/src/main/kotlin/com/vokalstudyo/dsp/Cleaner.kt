@@ -1,7 +1,6 @@
 package com.vokalstudyo.dsp
 
 import kotlin.math.PI
-import kotlin.math.abs
 import kotlin.math.exp
 import kotlin.math.ln
 import kotlin.math.log10
@@ -24,6 +23,12 @@ class Cleaner(private val strength: Double) {
 
     fun process(x: FloatArray, progress: (Double) -> Unit) {
         if (strength <= 0.0 || x.size < 4 * n) return
+        val active = Activity.find(x) { progress(0.4 * it) }
+        suppress(x, active) { progress(0.4 + 0.6 * it) }
+        gate(x, active)
+    }
+
+    private fun suppress(x: FloatArray, active: BooleanArray, progress: (Double) -> Unit) {
         val frames = (x.size + n) / hop + 1
         val re = DoubleArray(n); val im = DoubleArray(n)
 
@@ -63,6 +68,7 @@ class Cleaner(private val strength: Double) {
             for (j in max(0, k - 2)..min(bins - 1, k + 2)) { s += ln(noise[j]); c++ }
             ns[k] = exp(s / c)
         }
+        val local = pauseNoise(x, active, ns)
         noiseDb = 10 * log10(ns.sum() / n / n * 2 + 1e-16)
 
         roomSeconds = estimateDecay(env)
@@ -72,8 +78,10 @@ class Cleaner(private val strength: Double) {
         val late = wet * 10.0.pow(-6.0 * delay * hop / SR / max(roomSeconds, 0.2))
 
         // 2. geçiş: log-spektral MMSE kazancı.
-        val floor = undb(-6 - 20 * strength)
-        val over = 0.8 + 0.9 * strength
+        val floor = undb(-10 - 28 * strength)
+        val over = 0.8 + 1.4 * strength
+        val now = ns.copyOf()
+        var seg = 0
         val past = Array(delay) { DoubleArray(bins) }
         val rev = DoubleArray(bins)
         val prev = DoubleArray(bins)
@@ -82,11 +90,18 @@ class Cleaner(private val strength: Double) {
         for (f in 0 until frames) {
             load(x, f, re, im)
             val old = past[f % delay]
+            // Gürültü zamanla değişir: önceki ve sonraki sus arasında geçiş yap.
+            if (local.isNotEmpty()) {
+                while (seg + 1 < local.size && local[seg + 1].first <= f) seg++
+                val a = local[seg]; val b = local[min(seg + 1, local.size - 1)]
+                val u = if (b.first > a.first) ((f - a.first).toDouble() / (b.first - a.first)).coerceIn(0.0, 1.0) else 0.0
+                for (k in 0 until bins) now[k] = a.second[k] + (b.second[k] - a.second[k]) * u
+            }
             for (k in 0 until bins) {
                 val p = re[k] * re[k] + im[k] * im[k]
                 rev[k] = 0.6 * rev[k] + 0.4 * late * old[k]
                 old[k] = p
-                val d = over * ns[k] + rev[k] + 1e-12
+                val d = over * now[k] + rev[k] + 1e-12
                 val post = min(p / d, 1e4)
                 val prio = max(0.95 * prev[k] / d + 0.05 * max(post - 1, 0.0), 1e-3)
                 val v = prio / (1 + prio) * post
@@ -105,6 +120,53 @@ class Cleaner(private val strength: Double) {
             if (f and 255 == 0) progress(0.35 + 0.65 * f / frames)
         }
         out.copyInto(x)
+    }
+
+    /** Her sus aralığının gürültü spektrumu (kare merkezi, güç). Medyan kullanılır ki nefes ve tık karışmasın. */
+    private fun pauseNoise(x: FloatArray, active: BooleanArray, ns: DoubleArray): List<Pair<Int, DoubleArray>> {
+        val out = ArrayList<Pair<Int, DoubleArray>>()
+        val re = DoubleArray(n); val im = DoubleArray(n)
+        fun quiet(f: Int): Boolean {
+            val a = (f * hop - n + hop) / PITCH_HOP; val b = (f * hop + hop) / PITCH_HOP
+            return a >= 0 && b < active.size && (a..b).none { active[it] }
+        }
+        val frames = x.size / hop
+        var f = 0
+        while (f < frames) {
+            if (!quiet(f)) { f++; continue }
+            val s = f
+            while (f < frames && quiet(f) && f - s < 200) f++
+            if (f - s < 8) continue
+            val rows = ArrayList<FloatArray>()
+            for (g in s until f) {
+                load(x, g, re, im)
+                val p = FloatArray(bins) { (re[it] * re[it] + im[it] * im[it]).toFloat() }
+                if (p.sum() > 1e-4f) rows.add(p) // telefonun kendi kapısının bıraktığı sayısal sessizlik ölçü değildir
+            }
+            if (rows.size < 8) continue
+            val raw = DoubleArray(bins) { k -> val c = FloatArray(rows.size) { rows[it][k] }; c.sort(); c[c.size / 2] / 0.693 }
+            out.add((s + f) / 2 to DoubleArray(bins) { k ->
+                var v = 0.0; var c = 0
+                for (j in max(0, k - 1)..min(bins - 1, k + 1)) { v += raw[j]; c++ }
+                v / c
+            })
+        }
+        if (out.isNotEmpty()) for (k in 0 until bins) ns[k] = out.sumOf { it.second[k] } / out.size
+        return out
+    }
+
+    /** Söylenmeyen yerleri gerçekten sessizleştirir. */
+    private fun gate(x: FloatArray, active: BooleanArray) {
+        val shut = -(15 + 40 * strength)
+        val open = coef(0.004); val close = coef(0.05)
+        var g = shut
+        for (i in x.indices) {
+            // 15 ms ileri bakış: hece başı kesilmesin.
+            val t = if (active[min(i / PITCH_HOP + 3, active.size - 1)] || active[min(i / PITCH_HOP, active.size - 1)]) 0.0 else shut
+            val c = if (t > g) open else close
+            g = c * g + (1 - c) * t
+            if (g < -0.01) x[i] = (x[i] * undb(g)).toFloat()
+        }
     }
 
     private fun load(x: FloatArray, f: Int, re: DoubleArray, im: DoubleArray) {
@@ -152,29 +214,55 @@ class Cleaner(private val strength: Double) {
     }
 }
 
-/** Cümle aralarında kalan nefes ve oda sesini yumuşakça kısar. */
-fun expander(x: FloatArray, amount: Double) {
-    if (amount <= 0) return
-    val hop = SR / 200
-    val frames = x.size / hop + 1
-    val lev = DoubleArray(frames) { f ->
-        var s = 0.0; var c = 0
-        for (i in f * hop until min(x.size, (f + 1) * hop)) { s += x[i].toDouble() * x[i]; c++ }
-        10 * log10(s / max(1, c) + 1e-12)
+/** Hangi 5 ms'lik karelerde gerçekten söylendiğini bulur. */
+object Activity {
+    fun find(x: FloatArray, progress: (Double) -> Unit): BooleanArray {
+        val f0 = PitchTracker.track(x, progress)
+        val n = f0.size
+        val body = level(x, n, Biquad.highpass(180.0), Biquad.lowpass(5000.0))
+        val hiss = level(x, n, Biquad.highpass(3500.0), Biquad.lowpass(11000.0))
+        // Alt %5'lik dilim oda; susu olmayan kayıtta bile sesin en az 26 dB altında sayılır.
+        fun low(a: DoubleArray) = a.filter { it > -95 }.sorted().let { if (it.isEmpty()) -95.0 else it[it.size / 20] }
+        val loud = body.sorted()[(n * 0.9).toInt().coerceAtMost(n - 1)]
+        val room = min(low(body), loud - 26); val roomHiss = min(low(hiss), loud - 34)
+
+        val on = BooleanArray(n)
+        // Çekirdek: perdesi olan ve odadan belirgin yüksek yerler. Şebeke uğultusu da perdelidir ama yüksek değildir.
+        var f = 0
+        while (f < n) {
+            if (f0[f] <= 0) { f++; continue }
+            val s = f; while (f < n && f0[f] > 0) f++
+            if ((s until f).count { body[it] > max(room + 9, loud - 32) } >= 10) {
+                for (i in s until f) if (body[i] > max(room + 5, loud - 40)) on[i] = true
+            }
+        }
+        // Büyüt: ünsüzler ve sönüm, odadan yüksek kaldığı sürece çekirdeğe bağlıdır.
+        val core = on.copyOf()
+        fun heard(i: Int) = body[i] > room + 6 || hiss[i] > roomHiss + 7
+        for (i in 0 until n) if (core[i]) {
+            if (i > 0 && !core[i - 1]) { var j = i - 1; while (j >= 0 && i - j <= 60 && !core[j] && (heard(j) || i - j <= 8)) on[j--] = true }
+            if (i < n - 1 && !core[i + 1]) { var j = i + 1; while (j < n && j - i <= 80 && !core[j] && (heard(j) || j - i <= 16)) on[j++] = true }
+        }
+        // Kelime içindeki kısa boşlukları kapatma: aç-kapa duyulur.
+        f = 0
+        while (f < n) {
+            if (on[f]) { f++; continue }
+            val s = f; while (f < n && !on[f]) f++
+            if (s > 0 && f < n && f - s < 30) on.fill(true, s, f)
+        }
+        // Hiç perde bulunamadıysa (fısıltı) kapıyı kullanma.
+        if (core.none { it }) on.fill(true)
+        return on
     }
-    val loud = lev.sorted()[(frames * 0.9).toInt().coerceAtMost(frames - 1)]
-    val thr = loud - 34
-    val target = DoubleArray(frames) { f ->
-        var m = -120.0
-        for (k in max(0, f - 4)..min(frames - 1, f + 4)) m = max(m, lev[k]) // 20 ms ileri bakış: hece başını yeme
-        -min(14.0 * amount, max(0.0, (thr - m) * amount))
-    }
-    var g = target[0]
-    val open = coef(0.006); val close = coef(0.09)
-    for (i in x.indices) {
-        val t = target[i / hop]
-        val c = if (t > g) open else close
-        g = c * g + (1 - c) * t
-        if (abs(g) > 0.01) x[i] = (x[i] * undb(g)).toFloat()
+
+    private fun level(x: FloatArray, n: Int, a: Biquad, b: Biquad): DoubleArray {
+        val out = DoubleArray(n)
+        for (f in 0 until n) {
+            var s = 0.0
+            for (i in f * PITCH_HOP until (f + 1) * PITCH_HOP) { val v = b.next(a.next(x[i].toDouble())); s += v * v }
+            out[f] = 10 * log10(s / PITCH_HOP + 1e-12)
+        }
+        // 15 ms ortalama
+        return DoubleArray(n) { (out[max(0, it - 1)] + out[it] + out[min(n - 1, it + 1)]) / 3 }
     }
 }
