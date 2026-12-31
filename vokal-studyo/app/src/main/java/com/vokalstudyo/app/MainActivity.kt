@@ -5,6 +5,8 @@ import android.app.AlertDialog
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Typeface
+import android.graphics.drawable.ColorDrawable
+import android.graphics.drawable.LayerDrawable
 import android.provider.OpenableColumns
 import android.net.Uri
 import android.os.Bundle
@@ -41,7 +43,7 @@ import java.util.concurrent.Executors
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
-class MainActivity : UiActivity() {
+class MainActivity : UiActivity(), PlaybackHost {
     private val ui = Handler(Looper.getMainLooper())
     private val worker = Executors.newSingleThreadExecutor()
     private val source by lazy { File(filesDir, "kaynak.wav") }
@@ -82,9 +84,15 @@ class MainActivity : UiActivity() {
     private var hearMaster = false
     private var player: Player? = null
     private var name = "Vokal"
+    private lateinit var range: RangeTab
+    private lateinit var tabs: List<TextView>
+    private lateinit var pages: List<View>
+    /** Mikrofon izni verilince sürdürülecek iş. */
+    private var afterPermission: () -> Unit = {}
 
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
+        PlaybackService.host = this
         build()
         choose(Preset.POP)
         setVibe(1.0, 0.0)
@@ -95,16 +103,33 @@ class MainActivity : UiActivity() {
 
     override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); if (!busy && recorder == null) openShared(intent) }
 
+    override fun onStart() {
+        super.onStart()
+        visible = true
+        if (!isPlaying()) PlaybackService.sync(this) // Durdurulmuş şarkının bildirimi artık gereksiz.
+        refresh(); if (player != null && !busy) showTime()
+        tick()
+    }
+
+    /** Çalan şarkı arka planda sürer; mikrofon ise kapanır. */
     override fun onStop() {
         super.onStop()
+        visible = false
         recorder?.stop()
-        pausePlayer()
+        range.cancel()
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onBackPressed() {
+        @Suppress("DEPRECATION")
+        if (isPlaying()) moveTaskToBack(true) else super.onBackPressed()
     }
 
     override fun onDestroy() {
         super.onDestroy()
         ui.removeCallbacksAndMessages(null)
         releasePlayer(); worker.shutdown()
+        if (PlaybackService.host === this) PlaybackService.host = null
     }
 
     // ---- Arayüz ----
@@ -171,8 +196,16 @@ class MainActivity : UiActivity() {
         root.put(text("Vokal Stüdyo", 26f).apply {
             typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL); setPadding(dp(20), dp(12), dp(20), dp(4))
         })
-        root.addView(scroll, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
-        root.put(LinearLayout(this).apply {
+        range = RangeTab(this) { (recorder == null).also { if (!it) toast("Önce kaydı bitir") } && micAllowed { range.start() }.also { if (it) pausePlayer() } }
+        tabs = listOf("Vokal", "Ses aralığı").mapIndexed { i, t ->
+            text(t, 16f).apply { gravity = Gravity.CENTER; minHeight = dp(48); setOnClickListener { showPage(i) } }
+        }
+        root.put(row(*tabs.toTypedArray()))
+        val studio = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        studio.addView(scroll, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
+        pages = listOf(studio, range.view)
+        for (p in pages) root.addView(p, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
+        studio.put(LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL; setPadding(dp(20), dp(4), dp(20), dp(12))
             put(bar); put(go, 4)
         })
@@ -184,6 +217,18 @@ class MainActivity : UiActivity() {
             i
         }
         setContentView(root)
+        showPage(0)
+    }
+
+    private fun showPage(i: Int) {
+        if (i == 0) range.cancel()
+        pages.forEachIndexed { k, p -> p.visibility = if (k == i) View.VISIBLE else View.GONE }
+        tabs.forEachIndexed { k, t ->
+            t.isSelected = k == i
+            t.setTextColor(getColor(if (k == i) R.color.amber else R.color.dim))
+            t.background = LayerDrawable(arrayOf(ColorDrawable(getColor(if (k == i) R.color.amber else R.color.line)), ColorDrawable(getColor(R.color.bg))))
+                .apply { setLayerInset(1, 0, 0, 0, dp(if (k == i) 3 else 1)) }
+        }
     }
 
     private fun refresh() {
@@ -232,9 +277,7 @@ class MainActivity : UiActivity() {
 
     private fun toggleRecord() {
         recorder?.let { it.stop(); return }
-        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-            requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), MIC); return
-        }
+        if (!micAllowed(::toggleRecord)) return
         releasePlayer(); hasMaster = false; hearMaster = false
         wave.onSeek = null; wave.startLive()
         recorder = Recorder(source, { level, sec ->
@@ -244,10 +287,17 @@ class MainActivity : UiActivity() {
         refresh()
     }
 
+    private fun micAllowed(then: () -> Unit): Boolean {
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) return true
+        afterPermission = then
+        requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), MIC)
+        return false
+    }
+
     override fun onRequestPermissionsResult(code: Int, p: Array<out String>, r: IntArray) {
         if (code != MIC) return
-        if (r.firstOrNull() == PackageManager.PERMISSION_GRANTED) toggleRecord()
-        else toast("Kayıt için mikrofon izni gerekli. Ayarlar > Uygulamalar > Vokal Stüdyo'dan açabilirsin.")
+        if (r.firstOrNull() == PackageManager.PERMISSION_GRANTED) afterPermission()
+        else toast("Bunun için mikrofon izni gerekli. Ayarlar > Uygulamalar > Vokal Stüdyo'dan açabilirsin.")
     }
 
     @Deprecated("Deprecated in Java")
@@ -258,7 +308,7 @@ class MainActivity : UiActivity() {
     private fun openShared(i: Intent?): Boolean {
         if (i?.action != Intent.ACTION_SEND) return false
         @Suppress("DEPRECATION") val uri = i.getParcelableExtra<Uri>(Intent.EXTRA_STREAM) ?: return false
-        import(uri); return true
+        showPage(0); import(uri); return true
     }
 
     private fun import(uri: Uri) {
@@ -291,8 +341,8 @@ class MainActivity : UiActivity() {
             ui.post {
                 busy = false
                 r.onSuccess { p ->
-                    releasePlayer(); player = Player(source); loop.isChecked = false
-                    wave.show(p); wave.highlight = false; wave.onSeek = { player?.seek(it); showTime() }
+                    releasePlayer(); player = Player(source).also { p -> p.onLoop = { ui.post { if (player === p) PlaybackService.sync(this) } } }; loop.isChecked = false
+                    wave.show(p); wave.highlight = false; wave.onSeek = { player?.seek(it); seeked() }
                     note = message; vibeChanged(); refresh(); showTime()
                 }.onFailure { source.delete(); refresh() }
             }
@@ -380,19 +430,39 @@ class MainActivity : UiActivity() {
 
     private fun showMarker() { wave.marker = if (loop.isChecked) player?.marker ?: 0f else -1f }
 
-    private fun togglePlay() {
+    private fun togglePlay() = setPlaying(!isPlaying())
+
+    private fun pausePlayer() = setPlaying(false)
+
+    private fun tick() { if (visible && isPlaying()) { showTime(); ui.removeCallbacks(ticker); ui.postDelayed(ticker, 60) } }
+    private val ticker = Runnable { tick() }
+
+    // ---- Bildirim ve kulaklık denetimi ----
+
+    override var visible = false; private set
+    override val playing get() = isPlaying()
+    override val songTitle get() = name
+    override val durationMs get() = ((player?.seconds ?: 0.0) / toSpeed(speed.progress) * 1000).toLong()
+    override val positionMs get() = (durationMs * (player?.fraction ?: 0f)).toLong()
+
+    override fun setPlaying(on: Boolean) {
         val p = player ?: return
-        if (p.playing) p.pause() else { note = ""; p.play { ui.post { refresh(); showTime() } }; tick() }
+        if (on == p.playing || (on && (busy || recorder != null))) return
+        if (on) {
+            range.cancel()
+            note = ""; p.play { ui.post { if (player === p) { refresh(); showTime(); PlaybackService.sync(this) } } }; tick()
+        } else p.pause()
         refresh(); showTime()
+        PlaybackService.sync(this)
     }
 
-    private fun pausePlayer() { if (isPlaying()) { player?.pause(); refresh() } }
+    override fun seekToMs(ms: Long) { player?.seek(ms.toFloat() / durationMs.coerceAtLeast(1)); seeked() }
 
-    private fun tick() { if (isPlaying()) { showTime(); ui.postDelayed(::tick, 60) } }
+    private fun seeked() { showTime(); PlaybackService.sync(this) }
 
     private fun skip(sec: Int) {
         val p = player ?: return
-        p.seek(p.fraction + (sec * toSpeed(speed.progress) / p.seconds).toFloat()); showTime()
+        p.seek(p.fraction + (sec * toSpeed(speed.progress) / p.seconds).toFloat()); seeked()
     }
 
     private fun hear(m: Boolean) {
@@ -401,7 +471,7 @@ class MainActivity : UiActivity() {
         wave.highlight = m; refresh()
     }
 
-    private fun releasePlayer() { player?.close(); player = null; loop.isChecked = false; wave.marker = -1f }
+    private fun releasePlayer() { pausePlayer(); player?.close(); player = null; loop.isChecked = false; wave.marker = -1f }
 
     // ---- Dışa aktarma ----
 

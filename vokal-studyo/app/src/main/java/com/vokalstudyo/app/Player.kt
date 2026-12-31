@@ -20,6 +20,8 @@ class Player(original: File) {
     @Volatile var playing = false; private set
     @Volatile var marker = 0f
     @Volatile var loop = false
+    /** Tekrar modunda işarete dönünce ses iş parçacığında çağrılır. */
+    var onLoop: () -> Unit = {}
     @Volatile var speed = 1.0
     @Volatile var reverb = 0.0
     @Volatile private var jump = -1f
@@ -74,7 +76,7 @@ class Player(original: File) {
                 while (playing) {
                     apply()
                     val e = deck.engine
-                    if (loop && e.position >= deck.src.frames) { restart(); continue }
+                    if (loop && e.position >= deck.src.frames) { restart(); onLoop(); continue }
                     e.speed = speed; e.reverb = reverb
                     val n = e.render(b, 1024)
                     if (n == 0) { ended = true; break }

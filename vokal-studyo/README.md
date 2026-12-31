@@ -9,6 +9,11 @@ otomatik ekolayzer → de-esser → kompresör → doygunluk → reverb → LUFS
 Aynı ekranda hız (0.5–2×) ve reverb: Slowed + Reverb, Nightcore, Slowed, Sped Up. Ayarlar çalarken anında duyulur,
 ham kayda da stüdyo sonucuna da uygulanır.
 
+Çalan şarkı arka planda ve ekran kapalıyken sürer; bildirimden ve kulaklıktan yönetilir.
+
+"Ses aralığı" sekmesi üç adımda en pes ve en tiz notayı ölçer, yaklaşık ses türünü (bas … soprano) gösterir.
+Bu sırada ses kaydedilmez.
+
 - `dsp/`: ses motoru, saf Kotlin, Android'e bağlı değil
 - `app/`: kayıt, dosya açma, dinleme, kaydetme ve paylaşma arayüzü
 
