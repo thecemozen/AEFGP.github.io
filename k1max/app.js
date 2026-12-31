@@ -42,7 +42,7 @@ function toBlob(text, id) {
 }
 
 // ================================================================= durum ve profiller
-const APP_VERSION = '2.47';
+const APP_VERSION = '2.48';
 const DEVICE_KEYS = ['hostIp', 'hostPort', 'apiKey', 'startLineInfo'];
 const FAST_PRESET = 'Hızlı baskı (uyarlanabilir 0.10–0.28)';
 let state = null;
@@ -1794,6 +1794,8 @@ function buildJob() {
   const F = state.flush;
   // temizleme (purge) çizgisinin bittiği nokta: ilk katman oradan başlar
   try { const sl = startLineSegments().segs; if (sl.length) { const e = sl[sl.length - 1]; S.purgeEnd = [e[2], e[3]]; } } catch (e) { /* yok */ }
+  // yazıcıda ADAPT_PURGE_MOD varsa: T yuvası yüklenip sıcaklık beklendikten sonra temizleme çizgisini çek
+  try { const si = JSON.parse(S.startLineInfo || 'null'); if (si && si.adaptPurge && !/ADAPT_PURGE_MOD/i.test(S.startGcode || '')) S.startGcode = String(S.startGcode || '').replace(/\s+$/, '') + '\nADAPT_PURGE_MOD'; } catch (e) { /* yok */ }
   const job = { parts: jobParts, S, fils, flush: F && F.on ? F.m.map(row => row.map(v => Math.max(0, v * F.mult))) : null };
   if (calibMode) {
     Object.assign(S, calibMode.S || {});
@@ -2544,9 +2546,14 @@ async function detectStartLine() {
       });
     };
     walk('start_print', 0);
+    // CFS'li Helper Script çatalı: temizleme çizgisi START_PRINT'ten ayrılıp ADAPT_PURGE_MOD'a taşınmış (filament yüklendikten sonra çağrılır)
+    const adaptPurge = !!macros.adapt_purge_mod;
+    if (adaptPurge && !info && !segs.length) walk('adapt_purge_mod', 1);
     if (!info && segs.length) info = { kind: 'gcode', segs };
     if (!info) info = { kind: 'none' };
+    if (adaptPurge) info.adaptPurge = true;
     const txt = JSON.stringify(info);
+    if (adaptPurge && !/"adaptPurge"/.test(state.printer.values.startLineInfo || '')) toast('Yazıcıda ADAPT_PURGE_MOD bulundu: temizleme çizgisi filament yüklendikten sonra çekilecek.');
     if (state.printer.values.startLineInfo !== txt) { state.printer.values.startLineInfo = txt; saveState(); if (result) showStartLine(); }
   } catch (e) { /* yapılandırma okunamadı: kayıtlı bilgi kullanılır */ }
 }
