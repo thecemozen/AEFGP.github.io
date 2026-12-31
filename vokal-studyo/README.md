@@ -6,6 +6,9 @@ Telefonda kaydedilen vokali tek dokunuşla temizleyen, notaya oturtan ve masteri
 İşlem sırası: patlama ve tıkırtı onarımı → gürültü ve yankı temizliği → susları kapatma → ton düzeltme →
 otomatik ekolayzer → de-esser → kompresör → doygunluk → reverb → LUFS hedefi ve tepe sınırlayıcı.
 
+Aynı ekranda hız (0.5–2×) ve reverb: Slowed + Reverb, Nightcore, Slowed, Sped Up. Ayarlar çalarken anında duyulur,
+ham kayda da stüdyo sonucuna da uygulanır.
+
 - `dsp/`: ses motoru, saf Kotlin, Android'e bağlı değil
 - `app/`: kayıt, dosya açma, dinleme, kaydetme ve paylaşma arayüzü
 
@@ -23,6 +26,6 @@ Telefonsuz denemek için:
 ## Sınırlar
 
 - Yalnızca tek sesli, müziksiz vokal için tasarlandı. Müzikli kayıtta ton düzeltmeyi kapatın.
-- En uzun kayıt 6 dakika, en düşük sürüm Android 10.
+- Stüdyo dönüşümü en fazla 6, hız ve reverb en fazla 12 dakikalık dosyada çalışır; en düşük sürüm Android 10.
 - Ton düzeltme 12 eşit aralıklı sisteme göredir; koma sesli eserlerde "Türkü / Arabesk" tarzı düzeltmeyi kapatır.
 - Release APK hata ayıklama anahtarıyla imzalanır. Yayınlamadan önce kendi anahtarınızı tanımlayın.

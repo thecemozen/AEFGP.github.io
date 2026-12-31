@@ -13,6 +13,8 @@ import android.media.MediaMuxer
 import android.media.MediaRecorder
 import android.net.Uri
 import android.provider.MediaStore
+import com.vokalstudyo.dsp.StereoSource
+import com.vokalstudyo.dsp.Wav
 import java.io.File
 import java.io.IOException
 import java.io.RandomAccessFile
@@ -21,13 +23,16 @@ import java.nio.ByteOrder
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
-const val MAX_SECONDS = 360
+/** Stüdyo dönüşümü bellekte çalışır; hız ve reverb diskten aktığı için daha uzun dosya kabul eder. */
+const val MAX_STUDIO_SECONDS = 360
+const val MAX_SECONDS = 720
 
-/** Kaynak kayıt: tek kanal, 16 bit WAV. Bellekte değil diskte tutulur. */
-class SourceWriter(private val file: File) {
+/** Kaynak kayıt: 16 bit WAV. Bellekte değil diskte tutulur. */
+class SourceWriter(private val file: File, private val channels: Int = 1) {
     private val raf = RandomAccessFile(file, "rw").apply { setLength(0); write(ByteArray(44)) }
     private var buf = ByteBuffer.allocate(1 shl 16).order(ByteOrder.LITTLE_ENDIAN)
-    var samples = 0; private set
+    private var samples = 0
+    val frames get() = samples / channels
 
     fun add(v: Float) {
         if (buf.remaining() < 2) flush()
@@ -35,40 +40,65 @@ class SourceWriter(private val file: File) {
         samples++
     }
 
+    /** Zaten 16 bit ve aynı kanal sayısındaki veri; örnek örnek çevirmeden yazılır. */
+    fun addPcm(b: ByteBuffer) {
+        flush()
+        samples += b.remaining() / 2
+        val a = ByteArray(b.remaining()); b.get(a); raf.write(a)
+    }
+
     private fun flush() { raf.write(buf.array(), 0, buf.position()); buf.clear() }
 
     fun finish(rate: Int) {
         flush()
-        val data = samples * 2
-        val h = ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN)
-        h.put("RIFF".toByteArray()).putInt(36 + data).put("WAVEfmt ".toByteArray()).putInt(16)
-        h.putShort(1).putShort(1).putInt(rate).putInt(rate * 2).putShort(2).putShort(16)
-        h.put("data".toByteArray()).putInt(data)
-        raf.seek(0); raf.write(h.array()); raf.close()
+        raf.seek(0); raf.write(Wav.header(frames, channels, rate)); raf.close()
     }
 
     fun abort() { raf.close(); file.delete() }
 }
 
-fun readSource(file: File): Pair<FloatArray, Int> = RandomAccessFile(file, "r").use { r ->
-    val head = ByteArray(44); r.readFully(head)
-    val rate = ByteBuffer.wrap(head).order(ByteOrder.LITTLE_ENDIAN).getInt(24)
-    val out = FloatArray(((r.length() - 44) / 2).toInt())
-    val b = ByteArray(1 shl 16); var i = 0
-    while (i < out.size) {
-        val n = minOf(b.size, (out.size - i) * 2)
-        r.readFully(b, 0, n)
-        for (k in 0 until n step 2) out[i++] = ((b[k + 1].toInt() shl 8) or (b[k].toInt() and 255)) / 32768f
+/** Tüm kaydı stüdyo işlemi için tek kanala indirerek belleğe alır. */
+fun readMono(file: File): Pair<FloatArray, Int> = WavFile(file).use { w ->
+    val out = FloatArray(w.frames); val b = FloatArray(16384); var p = 0
+    while (p < out.size) {
+        val n = minOf(8192, out.size - p); w.read(p, n, b)
+        for (i in 0 until n) out[p + i] = (b[2 * i] + b[2 * i + 1]) / 2
+        p += n
     }
-    out to rate
+    out to w.rate
+}
+
+/** Diskteki 16 bit WAV'dan rastgele erişimli okuma; tek kanallı kayıt iki kanala kopyalanır. */
+class WavFile(file: File) : StereoSource, java.io.Closeable {
+    private val raf = RandomAccessFile(file, "r")
+    private val ch: Int
+    override val rate: Int
+    override val frames: Int
+    private var b = ByteArray(0)
+
+    init {
+        val h = ByteArray(44); raf.readFully(h)
+        val v = ByteBuffer.wrap(h).order(ByteOrder.LITTLE_ENDIAN)
+        ch = v.getShort(22).toInt(); rate = v.getInt(24)
+        frames = ((raf.length() - 44) / (2 * ch)).toInt()
+    }
+
+    override fun read(from: Int, n: Int, out: FloatArray) {
+        val size = n * 2 * ch
+        if (b.size < size) b = ByteArray(size)
+        raf.seek(44L + from.toLong() * 2 * ch); raf.readFully(b, 0, size)
+        for (i in 0 until 2 * n) { val k = if (ch == 1) i / 2 else i; out[i] = ((b[2 * k + 1].toInt() shl 8) or (b[2 * k].toInt() and 255)) / 32768f }
+    }
+
+    override fun close() = raf.close()
 }
 
 object Decoder {
-    /** Telefonun çözebildiği her ses/video dosyasını tek kanala indirip yazar. Dosya kırpıldıysa true döner. */
-    fun decode(ctx: Context, uri: Uri, out: File): Boolean {
+    /** Telefonun çözebildiği her ses/video dosyasını stereo yazar. Dosya kırpıldıysa true döner. */
+    fun decode(ctx: Context, uri: Uri, out: File, progress: (Double) -> Unit): Boolean {
         val ex = MediaExtractor()
         var codec: MediaCodec? = null
-        val w = SourceWriter(out)
+        val w = SourceWriter(out, 2)
         var ok = false
         try {
             ex.setDataSource(ctx, uri, null)
@@ -82,6 +112,7 @@ object Decoder {
             var rate = fmt.getInteger(MediaFormat.KEY_SAMPLE_RATE)
             var ch = fmt.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
             var enc = AudioFormat.ENCODING_PCM_16BIT
+            val length = fmt.getLong(MediaFormat.KEY_DURATION, 0L); var count = 0
             var fed = false; var trimmed = false
             val info = MediaCodec.BufferInfo()
             while (true) {
@@ -101,13 +132,14 @@ object Decoder {
                 } else if (o >= 0) {
                     val b = codec.getOutputBuffer(o)!!.order(ByteOrder.LITTLE_ENDIAN)
                     b.position(info.offset).limit(info.offset + info.size)
-                    append(b, enc, ch, w)
+                    if (enc == AudioFormat.ENCODING_PCM_16BIT && ch == 2) w.addPcm(b) else append(b, enc, ch, w)
+                    if (length > 0 && count++ % 64 == 0) progress(info.presentationTimeUs.toDouble() / length)
                     codec.releaseOutputBuffer(o, false)
-                    if (w.samples > MAX_SECONDS * rate) { trimmed = true; break }
+                    if (w.frames > MAX_SECONDS * rate) { trimmed = true; break }
                     if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) break
                 }
             }
-            if (w.samples == 0) throw IOException("Boş ses")
+            if (w.frames == 0) throw IOException("Boş ses")
             w.finish(rate); ok = true
             return trimmed
         } finally {
@@ -124,17 +156,18 @@ object Decoder {
             else -> 2
         }
         while (b.remaining() >= size * ch) {
-            var s = 0f
-            repeat(ch) {
-                s += when {
+            var first = 0f; var second = 0f
+            repeat(ch) { c ->
+                val v = when {
                     enc == AudioFormat.ENCODING_PCM_FLOAT -> b.getFloat()
                     size == 4 -> b.getInt() / 2147483648f
                     size == 3 -> ((b.get().toInt() and 255) or ((b.get().toInt() and 255) shl 8) or (b.get().toInt() shl 16)) / 8388608f
                     size == 1 -> ((b.get().toInt() and 255) - 128) / 128f
                     else -> b.getShort() / 32768f
                 }
+                if (c == 0) { first = v; second = v } else if (c == 1) second = v
             }
-            w.add(s / ch)
+            w.add(first); w.add(second)
         }
     }
 }
@@ -157,14 +190,14 @@ class Recorder(private val file: File, private val onLevel: (Float, Int) -> Unit
                 if (rec.state != AudioRecord.STATE_INITIALIZED) { rec.release(); rec = open(MediaRecorder.AudioSource.MIC) }
                 rec.startRecording()
                 val b = ShortArray(rate / 20)
-                while (running && w.samples < MAX_SECONDS * rate) {
+                while (running && w.frames < MAX_STUDIO_SECONDS * rate) {
                     val n = rec.read(b, 0, b.size)
                     if (n < 0) break
                     var p = 0
                     for (i in 0 until n) { w.add(b[i] / 32768f); p = maxOf(p, abs(b[i].toInt())) }
-                    onLevel(p / 32768f, w.samples / rate)
+                    onLevel(p / 32768f, w.frames / rate)
                 }
-                ok = w.samples > rate / 2
+                ok = w.frames > rate / 2
             } catch (_: IllegalStateException) {
             } catch (_: IOException) {
             } finally {

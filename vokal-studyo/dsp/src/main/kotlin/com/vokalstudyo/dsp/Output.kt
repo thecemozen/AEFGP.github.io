@@ -12,38 +12,55 @@ import kotlin.math.sin
 class Stereo(val left: FloatArray, val right: FloatArray) { val size get() = left.size }
 
 /** Sekiz hatlı geri beslemeli gecikme ağı: küçük stüdyo odasından geniş plate'e. */
-object Space {
-    private val DELAYS = intArrayOf(1423, 1637, 1879, 2081, 2333, 2557, 2801, 3049)
-    private val AP = intArrayOf(229, 347, 523)
+class Reverb(seconds: Double) {
+    private val lines = Array(8) { DoubleArray(DELAYS[it]) }
+    private val pos = IntArray(8)
+    private val g = DoubleArray(8) { 10.0.pow(-3.0 * DELAYS[it] / (seconds * SR)) }
+    private val damp = DoubleArray(8)
+    private val o = DoubleArray(8)
+    private val pre = DoubleArray(SR * 22 / 1000)
+    private var pp = 0
+    private val hp = Biquad.highpass(280.0)
+    private val lp = Biquad.lowpass(7500.0)
+    private val ap = Array(3) { DoubleArray(AP[it]) }
+    private val ai = IntArray(3)
+    var left = 0.0; private set
+    var right = 0.0; private set
 
+    fun next(x: Double) {
+        var s = pre[pp]; pre[pp] = lp.next(hp.next(x)); pp = (pp + 1) % pre.size
+        for (k in 0..2) {
+            val b = ap[k][ai[k]]; val v = s - 0.6 * b
+            ap[k][ai[k]] = v; ai[k] = (ai[k] + 1) % AP[k]; s = b + 0.6 * v
+        }
+        var sum = 0.0
+        for (k in 0..7) {
+            damp[k] += 0.62 * (lines[k][pos[k]] - damp[k])
+            o[k] = damp[k] * g[k]; sum += o[k]
+        }
+        sum *= 0.25
+        for (k in 0..7) { lines[k][pos[k]] = s * 0.35 + o[k] - sum; pos[k] = (pos[k] + 1) % DELAYS[k] }
+        left = o[0] - o[2] + o[4] - o[6]
+        right = o[1] - o[3] + o[5] - o[7]
+    }
+
+    private companion object {
+        val DELAYS = intArrayOf(1423, 1637, 1879, 2081, 2333, 2557, 2801, 3049)
+        val AP = intArrayOf(229, 347, 523)
+    }
+}
+
+object Space {
     /** x kuru sinyaldir ve sol kanal olarak yeniden kullanılır. */
     fun process(x: FloatArray, wet: Double, seconds: Double): Stereo {
         val r = x.copyOf()
         if (wet <= 0) return Stereo(x, r)
-        val lines = Array(8) { DoubleArray(DELAYS[it]) }
-        val pos = IntArray(8)
-        val g = DoubleArray(8) { 10.0.pow(-3.0 * DELAYS[it] / (seconds * SR)) }
-        val damp = DoubleArray(8)
-        val o = DoubleArray(8)
-        val pre = DoubleArray(SR * 22 / 1000); var pp = 0
-        val hp = Biquad.highpass(280.0); val lp = Biquad.lowpass(7500.0)
-        val ap = Array(3) { DoubleArray(AP[it]) }; val ai = IntArray(3)
+        val reverb = Reverb(seconds)
         val level = 0.55 * wet
         for (i in x.indices) {
-            var s = pre[pp]; pre[pp] = lp.next(hp.next(x[i].toDouble())); pp = (pp + 1) % pre.size
-            for (k in 0..2) {
-                val b = ap[k][ai[k]]; val v = s - 0.6 * b
-                ap[k][ai[k]] = v; ai[k] = (ai[k] + 1) % AP[k]; s = b + 0.6 * v
-            }
-            var sum = 0.0
-            for (k in 0..7) {
-                damp[k] += 0.62 * (lines[k][pos[k]] - damp[k])
-                o[k] = damp[k] * g[k]; sum += o[k]
-            }
-            sum *= 0.25
-            for (k in 0..7) { lines[k][pos[k]] = s * 0.35 + o[k] - sum; pos[k] = (pos[k] + 1) % DELAYS[k] }
-            x[i] += (level * (o[0] - o[2] + o[4] - o[6])).toFloat()
-            r[i] += (level * (o[1] - o[3] + o[5] - o[7])).toFloat()
+            reverb.next(x[i].toDouble())
+            x[i] += (level * reverb.left).toFloat()
+            r[i] += (level * reverb.right).toFloat()
         }
         return Stereo(x, r)
     }

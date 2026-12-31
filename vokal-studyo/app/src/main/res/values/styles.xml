@@ -15,5 +15,6 @@
     <color name="amber">#FFFFB84D</color>
     <color name="amber_dim">#FF8A6A38</color>
     <color name="wave_dim">#FF6B7280</color>
+    <color name="green">#FF5BD08A</color>
     <color name="red">#FFFF5A4F</color>
 </resources>

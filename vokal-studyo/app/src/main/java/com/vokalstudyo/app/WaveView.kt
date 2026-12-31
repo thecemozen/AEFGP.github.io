@@ -17,6 +17,8 @@ class WaveView(ctx: Context) : View(ctx) {
     private var recording = false
     var highlight = false; set(v) { field = v; invalidate() }
     var position = 0f; set(v) { field = v; invalidate() }
+    /** Tekrar işareti (0..1); eksi ise çizilmez. */
+    var marker = -1f; set(v) { field = v; invalidate() }
     var onSeek: ((Float) -> Unit)? = null
 
     fun show(peaks: FloatArray) { bars = peaks; recording = false; position = 0f; invalidate() }
@@ -47,6 +49,11 @@ class WaveView(ctx: Context) : View(ctx) {
             })
             c.drawLine(x, mid - h, x, mid + h, paint)
         }
+        if (marker >= 0) {
+            paint.color = context.getColor(R.color.green)
+            val x = (marker * width).coerceIn(step, width - step)
+            c.drawLine(x, step, x, height - step, paint); c.drawCircle(x, step * 1.5f, step * 1.2f, paint)
+        }
     }
 
     @SuppressLint("ClickableViewAccessibility")
@@ -62,11 +69,14 @@ class WaveView(ctx: Context) : View(ctx) {
 
     companion object {
         const val COUNT = 90
-        fun peaks(x: FloatArray): FloatArray {
-            val out = FloatArray(COUNT)
-            for (b in 0 until COUNT) {
-                val s = (x.size.toLong() * b / COUNT).toInt(); val e = (x.size.toLong() * (b + 1) / COUNT).toInt()
-                for (i in s until e) out[b] = max(out[b], abs(x[i]))
+        /** Dosya parça parça okunur; uzun şarkı belleğe alınmaz. */
+        fun peaks(s: WavFile): FloatArray {
+            val out = FloatArray(COUNT); val b = FloatArray(16384)
+            var p = 0
+            while (p < s.frames) {
+                val n = minOf(8192, s.frames - p); s.read(p, n, b)
+                for (i in 0 until n) { val k = ((p + i).toLong() * COUNT / s.frames).toInt(); out[k] = max(out[k], max(abs(b[2 * i]), abs(b[2 * i + 1]))) }
+                p += n
             }
             val m = max(out.maxOrNull() ?: 0f, 1e-4f)
             for (i in out.indices) out[i] /= m

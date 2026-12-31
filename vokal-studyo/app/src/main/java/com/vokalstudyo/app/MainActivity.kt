@@ -1,15 +1,11 @@
 package com.vokalstudyo.app
 
 import android.Manifest
-import android.app.Activity
 import android.app.AlertDialog
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.content.res.ColorStateList
 import android.graphics.Typeface
-import android.graphics.drawable.GradientDrawable
-import android.graphics.drawable.RippleDrawable
-import android.media.MediaPlayer
+import android.provider.OpenableColumns
 import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
@@ -21,7 +17,7 @@ import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.view.WindowInsets
 import android.view.WindowManager
 import android.widget.Button
-import android.widget.HorizontalScrollView
+import android.widget.CheckBox
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.ScrollView
@@ -33,6 +29,8 @@ import com.vokalstudyo.dsp.Preset
 import com.vokalstudyo.dsp.Report
 import com.vokalstudyo.dsp.SR
 import com.vokalstudyo.dsp.SilentInputException
+import com.vokalstudyo.dsp.Vibe
+import com.vokalstudyo.dsp.VibeEngine
 import com.vokalstudyo.dsp.VocalMaster
 import com.vokalstudyo.dsp.Wav
 import java.io.File
@@ -40,9 +38,10 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.concurrent.Executors
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
-class MainActivity : Activity() {
+class MainActivity : UiActivity() {
     private val ui = Handler(Looper.getMainLooper())
     private val worker = Executors.newSingleThreadExecutor()
     private val source by lazy { File(filesDir, "kaynak.wav") }
@@ -58,10 +57,17 @@ class MainActivity : Activity() {
     private lateinit var bar: ProgressBar
     private lateinit var scroll: ScrollView
     private lateinit var playRow: LinearLayout
+    private lateinit var abRow: LinearLayout
+    private lateinit var markRow: LinearLayout
+    private lateinit var loop: CheckBox
     private lateinit var play: Button
+    private lateinit var speed: SeekBar
+    private lateinit var reverb: SeekBar
+    private lateinit var saveRow: LinearLayout
+    private val vibes = ArrayList<Button>()
+    private val speeds = ArrayList<Button>()
     private lateinit var tabOriginal: Button
     private lateinit var tabMaster: Button
-    private lateinit var result: LinearLayout
     private lateinit var report: TextView
     private val chips = ArrayList<Button>()
     private lateinit var clean: SeekBar
@@ -74,13 +80,15 @@ class MainActivity : Activity() {
     private var busy = false
     private var hasMaster = false
     private var hearMaster = false
-    private var original: MediaPlayer? = null
-    private var mastered: MediaPlayer? = null
+    private var player: Player? = null
+    private var name = "Vokal"
 
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
         build()
         choose(Preset.POP)
+        setVibe(1.0, 0.0)
+        name = getPreferences(MODE_PRIVATE).getString("ad", null) ?: name
         master.delete()
         if (state != null || !openShared(intent)) if (source.exists()) loadSource("Son kaydın hazır") else refresh()
     }
@@ -90,100 +98,67 @@ class MainActivity : Activity() {
     override fun onStop() {
         super.onStop()
         recorder?.stop()
-        if (isPlaying()) togglePlay()
+        pausePlayer()
     }
 
     override fun onDestroy() {
         super.onDestroy()
         ui.removeCallbacksAndMessages(null)
-        releasePlayers(); worker.shutdown()
+        releasePlayer(); worker.shutdown()
     }
 
     // ---- Arayüz ----
 
-    private fun dp(v: Int) = (v * resources.displayMetrics.density).roundToInt()
-
-    private fun shape(fill: Int, stroke: Int = fill, radius: Int = 14) = RippleDrawable(
-        ColorStateList.valueOf(0x33FFFFFF),
-        GradientDrawable().apply { setColor(getColor(fill)); setStroke(dp(1), getColor(stroke)); cornerRadius = dp(radius).toFloat() }, null)
-
-    private fun text(s: String, size: Float, color: Int = R.color.text) = TextView(this).apply {
-        text = s; textSize = size; setTextColor(getColor(color))
-    }
-
-    private fun button(s: String, onClick: () -> Unit) = Button(this).apply {
-        text = s; isAllCaps = false; textSize = 16f; stateListAnimator = null
-        minHeight = dp(52); setPadding(dp(16), 0, dp(16), 0)
-        setTextColor(getColor(R.color.text)); background = shape(R.color.panel, R.color.line)
-        setOnClickListener { onClick() }
-    }
-
-    private fun LinearLayout.put(v: View, top: Int = 0, w: Int = MATCH_PARENT, h: Int = WRAP_CONTENT) =
-        addView(v, LinearLayout.LayoutParams(w, h).apply { topMargin = dp(top) })
-
-    private fun row(vararg v: View) = LinearLayout(this).apply {
-        v.forEachIndexed { i, b -> addView(b, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { if (i > 0) marginStart = dp(10) }) }
-    }
-
-    private fun slider(name: String, into: LinearLayout): SeekBar {
-        val value = text("", 15f, R.color.amber)
-        val bar = SeekBar(this).apply {
-            max = 100; contentDescription = name; minimumHeight = dp(40)
-            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                override fun onProgressChanged(s: SeekBar, p: Int, user: Boolean) { value.text = if (p == 0) "Kapalı" else "%$p" }
-                override fun onStartTrackingTouch(s: SeekBar) {}
-                override fun onStopTrackingTouch(s: SeekBar) {}
-            })
-        }
-        into.put(LinearLayout(this).apply {
-            addView(text(name, 15f), LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f)); addView(value)
-        }, 14)
-        into.put(bar)
-        return bar
-    }
-
     private fun build() {
         val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(20), dp(16), dp(20), dp(16)) }
-        col.put(text("Vokal Stüdyo", 26f).apply { typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL) })
-
         wave = WaveView(this)
         col.put(wave, 16, h = dp(132))
         status = text("", 15f, R.color.dim).apply { gravity = Gravity.CENTER; accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE }
         col.put(status, 8)
 
+        play = button("Dinle") { togglePlay() }
+        playRow = row(button("−5 sn") { skip(-5) }, play, button("+5 sn") { skip(5) })
+        col.put(playRow, 10)
         tabOriginal = button("Orijinal") { hear(false) }
         tabMaster = button("Stüdyo") { hear(true) }
-        play = button("Dinle") { togglePlay() }
-        playRow = row(play, tabOriginal, tabMaster)
-        col.put(playRow, 12)
+        abRow = row(tabOriginal, tabMaster)
+        col.put(abRow, 10)
+        loop = CheckBox(this).apply {
+            text = "İşaretten tekrar çal"; textSize = 15f; setTextColor(getColor(R.color.text)); minHeight = dp(48)
+            setOnCheckedChangeListener { _, on -> player?.loop = on; showMarker() }
+        }
+        markRow = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+        markRow.addView(loop, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+        markRow.addView(button("İşareti buraya koy") { player?.let { it.marker = it.fraction }; loop.isChecked = true; showMarker() }.apply { textSize = 14f })
+        col.put(markRow, 6)
 
         record = button("Kayda başla") { toggleRecord() }
-        pick = button("Dosya seç") {
-            startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*")
-                .putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("audio/*", "video/*", "application/ogg")), PICK)
-        }
+        pick = button("Dosya seç") { openPicker(PICK) }
         col.put(row(record, pick), 12)
 
-        result = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; background = shape(R.color.panel); setPadding(dp(16), dp(14), dp(16), dp(16)) }
-        report = text("", 15f).apply { setLineSpacing(0f, 1.25f) }
-        result.put(report)
-        result.put(row(button("Kaydet") { export(false) }, button("Paylaş") { export(true) }), 14)
-        col.put(result, 16)
+        report = text("", 15f).apply { setLineSpacing(0f, 1.25f); background = shape(R.color.panel); setPadding(dp(16), dp(14), dp(16), dp(14)) }
+        col.put(report, 12)
+        saveRow = row(button("Kaydet") { export(false) }, button("Paylaş") { export(true) })
+        col.put(saveRow, 10)
 
-        col.put(text("Tarz", 18f), 24)
-        val strip = LinearLayout(this)
-        for (p in Preset.entries) {
-            val b = button(p.title) { choose(p) }
-            chips.add(b)
-            strip.addView(b, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { marginEnd = dp(8) })
-        }
-        col.put(HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(strip) }, 8)
+        col.put(text("Hız ve reverb", 18f), 24)
+        for (v in Vibe.entries) vibes.add(button(v.title) { setVibe(v.speed, v.reverb) })
+        col.put(strip(vibes), 8)
+        speed = slider("Hız", col, 150, { String.format(Locale.ROOT, "%.2f×", toSpeed(it)) }) { _, _ -> vibeChanged() }
+        for (s in SPEEDS) speeds.add(button("${s.toString().removeSuffix(".0")}×") { setVibe(s, null) }.apply { textSize = 14f; minHeight = dp(44) })
+        col.put(strip(speeds), 4)
+        reverb = slider("Reverb", col) { _, _ -> vibeChanged() }
+
+        col.put(text("Stüdyo vokal", 18f), 28)
+        col.put(text("Yalnızca müziksiz vokal için. Müzikli şarkıda üstteki hız ve reverb'ü kullan.", 14f, R.color.dim), 4)
+        for (p in Preset.entries) chips.add(button(p.title) { choose(p) })
+        col.put(strip(chips), 10)
         hint = text("", 14f, R.color.dim)
         col.put(hint, 8)
 
         clean = slider("Gürültü ve yankı temizliği", col)
         tune = slider("Ton düzeltme", col)
-        space = slider("Stüdyo atmosferi (reverb)", col)
+        space = slider("Vokal atmosferi", col)
         keyButton = button("") { chooseKey() }
         col.put(keyButton, 12)
 
@@ -193,6 +168,9 @@ class MainActivity : Activity() {
         // Ana düğme her zaman görünür: kaydırılan içeriğin altında sabit.
         scroll = ScrollView(this).apply { addView(col); isFillViewport = true }
         val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        root.put(text("Vokal Stüdyo", 26f).apply {
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL); setPadding(dp(20), dp(12), dp(20), dp(4))
+        })
         root.addView(scroll, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
         root.put(LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL; setPadding(dp(20), dp(4), dp(20), dp(12))
@@ -208,12 +186,6 @@ class MainActivity : Activity() {
         setContentView(root)
     }
 
-    private fun mark(b: Button, on: Boolean) {
-        b.background = if (on) shape(R.color.amber) else shape(R.color.panel, R.color.line)
-        b.setTextColor(getColor(if (on) R.color.bg else R.color.text))
-        b.isSelected = on
-    }
-
     private fun refresh() {
         val rec = recorder != null
         val ready = source.exists() && !rec
@@ -224,17 +196,16 @@ class MainActivity : Activity() {
         playRow.visibility = if (ready) View.VISIBLE else View.GONE
         play.isEnabled = !busy
         play.text = if (isPlaying()) "Duraklat" else "Dinle"
-        tabOriginal.visibility = if (hasMaster) View.VISIBLE else View.GONE
-        tabMaster.visibility = tabOriginal.visibility
+        markRow.visibility = playRow.visibility
+        abRow.visibility = if (hasMaster && ready) View.VISIBLE else View.GONE
         mark(tabOriginal, !hearMaster); mark(tabMaster, hearMaster)
-        result.visibility = if (hasMaster && ready && !busy) View.VISIBLE else View.GONE
-        go.isEnabled = ready && !busy
-        go.background = if (go.isEnabled) shape(R.color.amber) else shape(R.color.panel)
-        go.setTextColor(getColor(if (go.isEnabled) R.color.bg else R.color.dim))
+        report.visibility = if (hasMaster && ready && !busy) View.VISIBLE else View.GONE
+        saveRow.visibility = if (ready && !busy) View.VISIBLE else View.GONE
+        primary(go, ready && !busy)
         go.text = if (busy) "Hazırlanıyor…" else if (hasMaster) "Yeni ayarlarla tekrar çevir" else "Stüdyo sesine çevir"
         bar.visibility = if (busy) View.VISIBLE else View.INVISIBLE
         keyButton.text = "Şarkının tonu: ${key ?: "Otomatik bul"}"
-        if (!ready && !rec && !busy) status.text = "Şarkını müziksiz söyle ya da vokal dosyanı seç"
+        if (!ready && !rec && !busy) status.text = "Şarkını söyle ya da bir dosya seç"
         if (rec || busy) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
     }
@@ -264,11 +235,11 @@ class MainActivity : Activity() {
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), MIC); return
         }
-        releasePlayers(); hasMaster = false; hearMaster = false
+        releasePlayer(); hasMaster = false; hearMaster = false
         wave.onSeek = null; wave.startLive()
         recorder = Recorder(source, { level, sec ->
             ui.post { if (recorder != null) { wave.push(level); status.text = if (level > 0.97f) "Çok yüksek! Mikrofondan biraz uzaklaş" else "Kaydediliyor  ${clock(sec)}" } }
-        }, { ok -> ui.post { recorder = null; wave.stopLive(); if (ok) loadSource("Kayıt hazır") else { wave.clear(); refresh(); status.text = "Kayıt alınamadı. Mikrofonu başka uygulama kullanıyor olabilir." } } })
+        }, { ok -> ui.post { recorder = null; wave.stopLive(); if (ok) { remember("Vokal"); loadSource("Kayıt hazır") } else { wave.clear(); refresh(); status.text = "Kayıt alınamadı. Mikrofonu başka uygulama kullanıyor olabilir." } } })
             .also { it.start() }
         refresh()
     }
@@ -292,14 +263,17 @@ class MainActivity : Activity() {
 
     private fun import(uri: Uri) {
         if (busy) return
-        releasePlayers(); hasMaster = false; hearMaster = false
+        releasePlayer(); hasMaster = false; hearMaster = false
         busy = true; bar.isIndeterminate = true; status.text = "Dosya okunuyor"; refresh()
+        val label = runCatching {
+            contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { if (it.moveToFirst()) it.getString(0) else null }
+        }.getOrNull()?.substringBeforeLast('.') ?: "Şarkı"
         val tmp = File(filesDir, "gelen.wav")
         worker.execute {
-            val r = runCatching { Decoder.decode(applicationContext, uri, tmp).also { tmp.renameTo(source) } }
+            val r = runCatching { Decoder.decode(applicationContext, uri, tmp) { p -> ui.post { if (busy) status.text = "Dosya okunuyor %${(p * 100).toInt().coerceIn(0, 100)}" } }.also { tmp.renameTo(source) } }
             ui.post {
                 busy = false
-                r.onSuccess { loadSource(if (it) "Dosya uzundu, ilk ${MAX_SECONDS / 60} dakikası alındı" else "Dosya hazır") }
+                r.onSuccess { remember(label); loadSource(if (it) "Dosya uzundu, ilk ${MAX_SECONDS / 60} dakikası alındı" else "Dosya hazır") }
                     .onFailure {
                         val m = "Bu dosya okunamadı. MP3, M4A, WAV veya OGG dene."
                         if (source.exists()) loadSource("$m Önceki kaydın duruyor") else { refresh(); status.text = m }
@@ -308,16 +282,18 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun remember(n: String) { name = n; getPreferences(MODE_PRIVATE).edit().putString("ad", n).apply() }
+
     private fun loadSource(message: String) {
         busy = true; refresh()
         worker.execute {
-            val r = runCatching { val (x, rate) = readSource(source); WaveView.peaks(x) to x.size / rate }
+            val r = runCatching { WavFile(source).use { WaveView.peaks(it) } }
             ui.post {
                 busy = false
-                r.onSuccess { (p, sec) ->
-                    wave.show(p); wave.highlight = false
-                    releasePlayers(); original = player(source); wave.onSeek = ::seek
-                    refresh(); status.text = "$message  ${clock(sec)}"
+                r.onSuccess { p ->
+                    releasePlayer(); player = Player(source); loop.isChecked = false
+                    wave.show(p); wave.highlight = false; wave.onSeek = { player?.seek(it); showTime() }
+                    note = message; vibeChanged(); refresh(); showTime()
                 }.onFailure { source.delete(); refresh() }
             }
         }
@@ -326,16 +302,17 @@ class MainActivity : Activity() {
     // ---- İşleme ----
 
     private fun process() {
-        if (isPlaying()) togglePlay()
+        if ((player?.seconds ?: 0.0) > MAX_STUDIO_SECONDS + 1) { toast("Stüdyo dönüşümü en fazla ${MAX_STUDIO_SECONDS / 60} dakikalık kayıtta çalışır"); return }
+        pausePlayer()
         busy = true; bar.isIndeterminate = false; bar.progress = 0; refresh()
         val s = preset.settings.copy(clean = clean.progress / 100.0, tune = tune.progress / 100.0, space = space.progress / 100.0, key = key)
         worker.execute {
             try {
-                val (x, rate) = readSource(source)
+                val (x, rate) = readMono(source)
                 val (out, rep) = VocalMaster(s).process(x, rate) { step, p -> ui.post { if (busy) { status.text = step; bar.progress = (p * 1000).toInt() } } }
                 val tmp = File(filesDir, "yeni.wav")
                 tmp.outputStream().buffered(1 shl 16).use { Wav.write(it, out.left, out.right, SR) }
-                val peaks = WaveView.peaks(out.left)
+                val peaks = WavFile(tmp).use { WaveView.peaks(it) }
                 ui.post { done(tmp, peaks, rep) }
             } catch (_: SilentInputException) { fail("Kayıtta ses bulunamadı. Mikrofona daha yakın söyle.") }
             catch (_: OutOfMemoryError) { fail("Telefonun belleği bu uzunluğa yetmedi. Daha kısa bir kayıt dene.") }
@@ -346,13 +323,13 @@ class MainActivity : Activity() {
     private fun fail(m: String) = ui.post { busy = false; refresh(); status.text = m }.let { }
 
     private fun done(tmp: File, peaks: FloatArray, r: Report) {
-        mastered?.release(); mastered = null
-        tmp.renameTo(master)
-        busy = false; hasMaster = true
-        mastered = player(master); hearMaster = true; applyVolumes()
-        seek(0f); wave.show(peaks); wave.highlight = true
+        val p = player ?: return
+        p.setMaster(null); tmp.renameTo(master); p.setMaster(master)
+        busy = false; hasMaster = true; hearMaster = true
+        p.choose(true); p.seek(0f)
+        wave.show(peaks); wave.highlight = true
         report.text = describe(r)
-        refresh(); status.text = "Hazır! Orijinal ile karşılaştır"
+        note = "Hazır! Orijinal ile karşılaştır"; refresh(); showTime()
         scroll.smoothScrollTo(0, 0)
     }
 
@@ -367,82 +344,119 @@ class MainActivity : Activity() {
         add("Ses yüksekliği: ${r.lufsBefore.roundToInt()} LUFS'tan ${r.lufsAfter.roundToInt()} LUFS'a")
     }.joinToString("\n")
 
-    // ---- Dinleme: iki kayıt birlikte çalar, yalnızca biri duyulur ----
+    // ---- Dinleme ----
 
-    private fun player(f: File) = runCatching {
-        MediaPlayer().apply {
-            setDataSource(f.path); prepare()
-            setOnCompletionListener { if (it === active()) { pauseAll(); seek(0f); wave.position = 0f; refresh() } }
-        }
-    }.getOrNull()
+    /** Süre satırının önünde duran kısa bilgi. */
+    private var note = ""
 
-    private fun active() = if (hearMaster) mastered else original
-    private fun isPlaying() = active()?.isPlaying == true
+    private fun toSpeed(p: Int) = 0.5 + p / 100.0
+    private fun isPlaying() = player?.playing == true
 
-    private fun applyVolumes() {
-        original?.setVolume(if (hearMaster) 0f else 1f, if (hearMaster) 0f else 1f)
-        mastered?.setVolume(if (hearMaster) 1f else 0f, if (hearMaster) 1f else 0f)
+    private fun setVibe(s: Double, r: Double?) {
+        speed.progress = ((s - 0.5) * 100).roundToInt()
+        if (r != null) reverb.progress = (r * 100).roundToInt()
+        vibeChanged()
     }
 
-    private fun pauseAll() { for (p in listOfNotNull(original, mastered)) if (p.isPlaying) p.pause() }
+    private fun currentVibe() = Vibe.entries.firstOrNull { abs(it.speed - toSpeed(speed.progress)) < 0.001 && abs(it.reverb - reverb.progress / 100.0) < 0.001 }
+
+    private fun vibeChanged() {
+        if (!::reverb.isInitialized) return
+        val s = toSpeed(speed.progress)
+        player?.let { it.speed = s; it.reverb = reverb.progress / 100.0 }
+        val v = currentVibe()
+        Vibe.entries.forEachIndexed { i, e -> mark(vibes[i], e == v) }
+        SPEEDS.forEachIndexed { i, e -> mark(speeds[i], abs(e - s) < 0.001) }
+        if (player != null && !busy) showTime()
+    }
+
+    private fun showTime() {
+        val p = player ?: return
+        val total = p.seconds / toSpeed(speed.progress)
+        wave.position = p.fraction
+        val t = "${clock((total * p.fraction).toInt())} / ${clock(total.toInt())}"
+        status.text = if (note.isEmpty()) t else "$note\n$t"
+    }
+
+    private fun showMarker() { wave.marker = if (loop.isChecked) player?.marker ?: 0f else -1f }
 
     private fun togglePlay() {
-        val a = active() ?: return
-        if (a.isPlaying) pauseAll() else {
-            val other = if (hearMaster) original else mastered
-            other?.seekTo(a.currentPosition.toLong(), MediaPlayer.SEEK_CLOSEST)
-            applyVolumes(); a.start(); other?.start(); tick()
-        }
-        refresh()
+        val p = player ?: return
+        if (p.playing) p.pause() else { note = ""; p.play { ui.post { refresh(); showTime() } }; tick() }
+        refresh(); showTime()
     }
 
-    private fun tick() {
-        val a = active() ?: return
-        if (!a.isPlaying) return
-        wave.position = a.currentPosition.toFloat() / a.duration.coerceAtLeast(1)
-        ui.postDelayed(::tick, 50)
+    private fun pausePlayer() { if (isPlaying()) { player?.pause(); refresh() } }
+
+    private fun tick() { if (isPlaying()) { showTime(); ui.postDelayed(::tick, 60) } }
+
+    private fun skip(sec: Int) {
+        val p = player ?: return
+        p.seek(p.fraction + (sec * toSpeed(speed.progress) / p.seconds).toFloat()); showTime()
     }
 
     private fun hear(m: Boolean) {
         if (m == hearMaster) return
-        val from = active(); hearMaster = m
-        // Çalmıyorken konumu taşı; çalarken ikisi zaten eşzamanlı.
-        if (from?.isPlaying != true) from?.let { active()?.seekTo(it.currentPosition.toLong(), MediaPlayer.SEEK_CLOSEST) }
-        applyVolumes(); wave.highlight = m; refresh()
+        hearMaster = m; player?.choose(m)
+        wave.highlight = m; refresh()
     }
 
-    private fun seek(p: Float) {
-        for (m in listOfNotNull(original, mastered)) m.seekTo((p * m.duration).toLong(), MediaPlayer.SEEK_CLOSEST)
-    }
-
-    private fun releasePlayers() { original?.release(); original = null; mastered?.release(); mastered = null }
+    private fun releasePlayer() { player?.close(); player = null; loop.isChecked = false; wave.marker = -1f }
 
     // ---- Dışa aktarma ----
 
     private fun export(share: Boolean) {
-        AlertDialog.Builder(this).setTitle(if (share) "Hangi biçimde paylaşılsın?" else "Hangi biçimde kaydedilsin?")
-            .setItems(arrayOf("M4A: küçük dosya, her yerde açılır", "WAV: kayıpsız, montaj için")) { _, i -> export(share, i == 0) }
-            .show()
+        val s = toSpeed(speed.progress); val r = reverb.progress / 100.0
+        val v = currentVibe()
+        val tag = listOfNotNull(
+            if (hearMaster) "Stüdyo" else null,
+            if (v == Vibe.ORIGINAL) null else v?.title ?: (String.format(Locale.ROOT, "%.2fx", s) + if (r > 0) " Reverb" else ""),
+        ).joinToString(", ").ifEmpty { "Orijinal" }
+        askFormat((if (share) "Paylaş: " else "Kaydet: ") + tag) { export(share, it, s, r, tag) }
     }
 
-    private fun export(share: Boolean, m4a: Boolean) {
-        if (isPlaying()) togglePlay()
-        busy = true; bar.isIndeterminate = true; status.text = "Dosya hazırlanıyor"; refresh()
-        val name = "Vokal " + SimpleDateFormat("yyyy-MM-dd HH.mm.ss", Locale.ROOT).format(Date())
+    private fun export(share: Boolean, m4a: Boolean, s: Double, r: Double, tag: String) {
+        if (busy) return
+        pausePlayer()
+        busy = true; bar.isIndeterminate = false; bar.progress = 0; status.text = "Dosya hazırlanıyor"; refresh()
+        val from = if (hearMaster) master else source
+        val stamp = SimpleDateFormat("yyyy-MM-dd HH.mm.ss", Locale.ROOT).format(Date())
+        val label = "$name ($tag) $stamp".replace(Regex("[\\\\/:*?\"<>|\\p{Cntrl}]"), "_")
         worker.execute {
-            val r = runCatching { Exporter.save(applicationContext, master, m4a, name) }
+            val out = File(cacheDir, "cikis.wav")
+            val res = runCatching {
+                render(from, out, s, r) { p -> ui.post { if (busy) bar.progress = (p * 1000).toInt() } }
+                ui.post { bar.isIndeterminate = true }
+                Exporter.save(applicationContext, out, m4a, label)
+            }
+            out.delete()
             ui.post {
-                busy = false; refresh()
-                r.onSuccess { uri ->
-                    status.text = "Müzik/Vokal Stüdyo klasörüne kaydedildi"
-                    if (share) startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType(if (m4a) "audio/mp4" else "audio/x-wav")
-                        .putExtra(Intent.EXTRA_STREAM, uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION), "Paylaş"))
-                }.onFailure { status.text = "Dosya kaydedilemedi. Depolamada yer olduğundan emin ol." }
+                busy = false
+                note = if (res.isSuccess) "Müzik/Vokal Stüdyo klasörüne kaydedildi" else "Dosya kaydedilemedi. Depolamada yer olduğundan emin ol."
+                refresh(); showTime()
+                if (share) res.onSuccess { shareAudio(it, m4a) }
             }
         }
     }
 
-    private fun clock(s: Int) = "%d:%02d".format(s / 60, s % 60)
+    /** Dinlenen sesin aynısını, aynı motorla dosyaya yazar. */
+    private fun render(from: File, out: File, s: Double, r: Double, progress: (Double) -> Unit) {
+        if (from == master && s == 1.0 && r == 0.0) { from.copyTo(out, true); return }
+        WavFile(from).use { src ->
+            val e = VibeEngine(src).apply { speed = s; reverb = r }
+            val w = SourceWriter(out, 2)
+            var ok = false
+            try {
+                val b = FloatArray(16384); var k = 0
+                while (true) {
+                    val n = e.render(b, 8192); if (n == 0) break
+                    for (i in 0 until 2 * n) w.add(b[i])
+                    if (k++ % 16 == 0) progress(e.position / src.frames)
+                }
+                w.finish(SR); ok = true
+            } finally { if (!ok) w.abort() }
+        }
+    }
 
-    private companion object { const val PICK = 1; const val MIC = 2 }
+    private companion object { val SPEEDS = doubleArrayOf(0.5, 0.75, 1.0, 1.25, 1.5, 2.0); const val PICK = 1; const val MIC = 2 }
 }
